@@ -1,0 +1,10 @@
+.gradle/
+.idea/
+.kotlin/
+build/
+*/build/
+app/.cxx/
+local.properties
+*.iml
+third_party/llama.cpp/
+app/libs/*.aar

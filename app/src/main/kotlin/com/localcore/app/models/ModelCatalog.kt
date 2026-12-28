@@ -1,0 +1,219 @@
+package com.localcore.app.models
+
+import org.json.JSONObject
+
+enum class ModelRole(val wireName: String, val displayName: String) {
+    LLM("llm", "Base LLM"),
+    VISION_MMPROJ("vision_mmproj", "Vision Projector"),
+    EMBEDDINGS("embeddings", "Embeddings"),
+    ASR("asr", "Speech-to-Text"),
+    VAD("vad", "Voice Activity (VAD)");
+
+    companion object {
+        fun fromWire(value: String): ModelRole? = entries.firstOrNull { it.wireName == value }
+    }
+}
+
+enum class AsrFormat {
+    NONE,
+    MOONSHINE,
+    PARAKEET_TDT,
+    SENSE_VOICE,
+    WHISPER,
+}
+
+data class CatalogModel(
+    val id: String,
+    val name: String,
+    val role: ModelRole,
+    val sizeBytes: Long,
+    val url: String,
+    val sha256: String,
+    val fileName: String,
+    val description: String,
+    val recommended: Boolean = false,
+    val isTarBz2: Boolean = false,
+    val asrFormat: AsrFormat = AsrFormat.NONE,
+    val pairedLlmId: String? = null,
+)
+
+data class InstalledModel(
+    val id: String,
+    val name: String,
+    val role: ModelRole,
+    val localPath: String, // File path for GGUF/ONNX, or extracted directory path for tar.bz2 ASR bundles
+    val sizeBytes: Long,
+    val sha256Verified: Boolean,
+    val asrFormat: AsrFormat = AsrFormat.NONE,
+    val pairedLlmId: String? = null,
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("id", id)
+        .put("name", name)
+        .put("role", role.wireName)
+        .put("localPath", localPath)
+        .put("sizeBytes", sizeBytes)
+        .put("sha256Verified", sha256Verified)
+        .put("asrFormat", asrFormat.name)
+        .apply { if (pairedLlmId != null) put("pairedLlmId", pairedLlmId) }
+
+    companion object {
+        fun fromJson(obj: JSONObject): InstalledModel? {
+            val role = ModelRole.fromWire(obj.optString("role")) ?: return null
+            return InstalledModel(
+                id = obj.optString("id"),
+                name = obj.optString("name"),
+                role = role,
+                localPath = obj.optString("localPath"),
+                sizeBytes = obj.optLong("sizeBytes", 0L),
+                sha256Verified = obj.optBoolean("sha256Verified", false),
+                asrFormat = runCatching { AsrFormat.valueOf(obj.optString("asrFormat", "NONE")) }.getOrDefault(AsrFormat.NONE),
+                pairedLlmId = obj.optString("pairedLlmId").takeIf { it.isNotBlank() },
+            )
+        }
+    }
+}
+
+data class EngineSettings(
+    val threads: Int = 4,
+    val contextLength: Int = 4096,
+    val quantizedKvCache: Boolean = true,
+    val idleUnloadSeconds: Int = 120,
+    val backendPreference: String = "CPU_ARMV9", // Future-proofed for VULKAN_AUTO
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("threads", threads)
+        .put("contextLength", contextLength)
+        .put("quantizedKvCache", quantizedKvCache)
+        .put("idleUnloadSeconds", idleUnloadSeconds)
+        .put("backendPreference", backendPreference)
+
+    companion object {
+        fun fromJson(obj: JSONObject): EngineSettings = EngineSettings(
+            threads = obj.optInt("threads", 4).coerceIn(1, 8),
+            contextLength = obj.optInt("contextLength", 4096).coerceIn(1024, 16384),
+            quantizedKvCache = obj.optBoolean("quantizedKvCache", true),
+            idleUnloadSeconds = obj.optInt("idleUnloadSeconds", 120).coerceIn(0, 3600),
+            backendPreference = obj.optString("backendPreference", "CPU_ARMV9"),
+        )
+    }
+}
+
+object ModelCatalog {
+    val entries: List<CatalogModel> = listOf(
+        CatalogModel(
+            id = "gemma-3-4b-q4",
+            name = "Gemma 3 4B Instruct (Q4_K_M)",
+            role = ModelRole.LLM,
+            sizeBytes = 2_489_757_856L,
+            url = "https://huggingface.co/ggml-org/gemma-3-4b-it-GGUF/resolve/main/gemma-3-4b-it-Q4_K_M.gguf",
+            sha256 = "882e8d2db44dc554fb0ea5077cb7e4bc49e7342a1f0da57901c0802ea21a0863",
+            fileName = "gemma-3-4b-it-Q4_K_M.gguf",
+            description = "Gemini-Nano-class flagship (~2.5 GB). Strong summarization, rewriting, translation, and pairs with the Gemma 3 Vision projector.",
+            recommended = true,
+        ),
+        CatalogModel(
+            id = "gemma-3-4b-mmproj",
+            name = "Gemma 3 4B Vision Projector (mmproj)",
+            role = ModelRole.VISION_MMPROJ,
+            sizeBytes = 851_251_104L,
+            url = "https://huggingface.co/ggml-org/gemma-3-4b-it-GGUF/resolve/main/mmproj-model-f16.gguf",
+            sha256 = "8c0fb064b019a6972856aaae2c7e4792858af3ca4561be2dbf649123ba6c40cb",
+            fileName = "gemma-3-4b-mmproj-f16.gguf",
+            description = "Adds offline image description & OCR to Gemma 3 4B (~851 MB).",
+            recommended = true,
+            pairedLlmId = "gemma-3-4b-q4",
+        ),
+        CatalogModel(
+            id = "qwen3-4b-q4",
+            name = "Qwen3 4B Instruct (Q4_K_M)",
+            role = ModelRole.LLM,
+            sizeBytes = 2_497_280_256L,
+            url = "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf",
+            sha256 = "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5",
+            fileName = "Qwen3-4B-Q4_K_M.gguf",
+            description = "Strong multilingual reasoning, translation, and structured JSON output (~2.5 GB).",
+        ),
+        CatalogModel(
+            id = "qwen3-1.7b-q4",
+            name = "Qwen3 1.7B Instruct (Q4_K_M)",
+            role = ModelRole.LLM,
+            sizeBytes = 1_107_409_472L,
+            url = "https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf",
+            sha256 = "b139949c5bd74937ad8ed8c8cf3d9ffb1e99c866c823204dc42c0d91fa181897",
+            fileName = "Qwen3-1.7B-Q4_K_M.gguf",
+            description = "Fast, low-RAM daily driver (~1.1 GB) for snappy summarization and translation.",
+        ),
+        CatalogModel(
+            id = "gemma-3-1b-q4",
+            name = "Gemma 3 1B Instruct (Q4_K_M)",
+            role = ModelRole.LLM,
+            sizeBytes = 806_058_240L,
+            url = "https://huggingface.co/ggml-org/gemma-3-1b-it-GGUF/resolve/main/gemma-3-1b-it-Q4_K_M.gguf",
+            sha256 = "8ccc5cd1f1b3602548715ae25a66ed73fd5dc68a210412eea643eb20eb75a135",
+            fileName = "gemma-3-1b-it-Q4_K_M.gguf",
+            description = "Ultra-lightweight (~806 MB) for quick setup and low-latency text tasks.",
+        ),
+        CatalogModel(
+            id = "bge-small-en-q8",
+            name = "BGE Small EN v1.5 (Q8_0 Embeddings)",
+            role = ModelRole.EMBEDDINGS,
+            sizeBytes = 36_685_152L,
+            url = "https://huggingface.co/ggml-org/bge-small-en-v1.5-Q8_0-GGUF/resolve/main/bge-small-en-v1.5-q8_0.gguf",
+            sha256 = "f046db1dc724cf4f6f0a0c5917e922823b73eb1d27b8f9a9c2797f7866974804",
+            fileName = "bge-small-en-v1.5-q8_0.gguf",
+            description = "Fast 384-dim semantic embeddings (~37 MB) for Notebook RAG & Journal search.",
+            recommended = true,
+        ),
+        CatalogModel(
+            id = "moonshine-tiny-en",
+            name = "Moonshine Tiny EN (Quantized ASR)",
+            role = ModelRole.ASR,
+            sizeBytes = 29_858_559L,
+            url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-moonshine-tiny-en-quantized-2026-02-27.tar.bz2",
+            sha256 = "9ec31b342d8fa3240c3b81b8f82e1cf7e3ac467c93ca5a999b741d5887164f8d",
+            fileName = "sherpa-onnx-moonshine-tiny-en-quantized-2026-02-27.tar.bz2",
+            description = "Ultra-fast ~30 MB English speech-to-text for live Recorder & Voice Journal.",
+            recommended = true,
+            isTarBz2 = true,
+            asrFormat = AsrFormat.MOONSHINE,
+        ),
+        CatalogModel(
+            id = "parakeet-tdt-0.6b-v2",
+            name = "NVIDIA Parakeet TDT 0.6B v2 (INT8 ASR)",
+            role = ModelRole.ASR,
+            sizeBytes = 482_423_982L,
+            url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2",
+            sha256 = "32138e576b4f074155bb3c51f3a7c242c741948b5fce2c6e670cfbf43ccd4775",
+            fileName = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2",
+            description = "High-accuracy English ASR (~482 MB) with automatic punctuation & capitalization.",
+            isTarBz2 = true,
+            asrFormat = AsrFormat.PARAKEET_TDT,
+        ),
+        CatalogModel(
+            id = "sense-voice-multi",
+            name = "SenseVoice Multilingual (INT8 ASR)",
+            role = ModelRole.ASR,
+            sizeBytes = 165_783_878L,
+            url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09.tar.bz2",
+            sha256 = "7305f7905bfcf77fa0b39388a313f3da35c68d971661a65475b56fb2162c8e63",
+            fileName = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09.tar.bz2",
+            description = "Fast multilingual ASR (~166 MB: EN, ZH, JA, KO, YUE) with punctuation.",
+            isTarBz2 = true,
+            asrFormat = AsrFormat.SENSE_VOICE,
+        ),
+        CatalogModel(
+            id = "silero-vad",
+            name = "Silero VAD (ONNX)",
+            role = ModelRole.VAD,
+            sizeBytes = 643_854L,
+            url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx",
+            sha256 = "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6",
+            fileName = "silero_vad.onnx",
+            description = "Lightweight Voice Activity Detector (644 KB) for timestamped speech segmentation.",
+            recommended = true,
+        ),
+    )
+
+    fun findById(id: String): CatalogModel? = entries.firstOrNull { it.id == id }
+}

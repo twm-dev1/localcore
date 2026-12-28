@@ -1,0 +1,86 @@
+package com.localcore.app
+
+import com.localcore.app.engine.AudioDecoder
+import com.localcore.app.models.ModelCatalog
+import com.localcore.app.models.ModelManager
+import com.localcore.app.models.ModelRole
+import com.localcore.app.security.AccessPolicyEvaluator
+import com.localcore.app.security.AccessVerdict
+import com.localcore.app.security.ClientAppPolicy
+import com.localcore.sdk.Capability
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class LocalCoreCoreTest {
+    private val selfCert = "1a62618f6d683287c3cbf841e8dec8e561e089665dfe670873efe8eb6a2d2538"
+    private val otherCert = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    private val attackerCert = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+    @Test
+    fun accessPolicyAutoTrustsSelfAndSuiteSignature() {
+        assertEquals(
+            AccessVerdict.ALLOWED_SELF,
+            AccessPolicyEvaluator.evaluate(true, selfCert, null, null, Capability.TEXT),
+        )
+        assertEquals(
+            AccessVerdict.ALLOWED_SUITE_SIGNATURE,
+            AccessPolicyEvaluator.evaluate(false, selfCert, selfCert.uppercase(), null, Capability.SPEECH),
+        )
+    }
+
+    @Test
+    fun accessPolicyEnforcesCertPinningAndCapabilities() {
+        // Unknown third-party app becomes PENDING_APPROVAL
+        assertEquals(
+            AccessVerdict.PENDING_APPROVAL,
+            AccessPolicyEvaluator.evaluate(false, selfCert, otherCert, null, Capability.TEXT),
+        )
+
+        val approvedPolicy = ClientAppPolicy(
+            packageName = "org.example.notes",
+            label = "Example Notes",
+            certSha256 = otherCert,
+            approved = true,
+            allowedCapabilities = setOf(Capability.TEXT, Capability.EMBEDDINGS),
+            firstSeenMs = 1L,
+            lastSeenMs = 1L,
+        )
+
+        assertEquals(
+            AccessVerdict.ALLOWED_CERT_PINNED,
+            AccessPolicyEvaluator.evaluate(false, selfCert, otherCert, approvedPolicy, Capability.TEXT),
+        )
+        assertEquals(
+            AccessVerdict.DENIED_CAPABILITY,
+            AccessPolicyEvaluator.evaluate(false, selfCert, otherCert, approvedPolicy, Capability.SPEECH),
+        )
+        // Swapped signing certificate must be rejected
+        assertEquals(
+            AccessVerdict.DENIED_CERT_MISMATCH,
+            AccessPolicyEvaluator.evaluate(false, selfCert, attackerCert, approvedPolicy, Capability.TEXT),
+        )
+    }
+
+    @Test
+    fun audioLinearResamplerPreservesDurationAndBounds() {
+        val input48k = FloatArray(48_000) { i -> i / 48_000f }
+        val out16k = AudioDecoder.resampleLinear(input48k, 48_000, 16_000)
+        assertEquals(16_000, out16k.size)
+        assertEquals(0.0f, out16k.first(), 1e-4f)
+        assertTrue(out16k.last() > 0.99f)
+    }
+
+    @Test
+    fun catalogCoversAllRolesWithValidSha256() {
+        val shaRegex = Regex("^[0-9a-f]{64}$")
+        for (role in ModelRole.entries) {
+            assertTrue("Missing catalog model for $role", ModelCatalog.entries.any { it.role == role })
+        }
+        for (entry in ModelCatalog.entries) {
+            assertTrue("Invalid SHA-256 for ${entry.id}", shaRegex.matches(entry.sha256))
+            assertTrue("Invalid HTTPS URL for ${entry.id}", entry.url.startsWith("https://"))
+        }
+        assertEquals("2.49 GB", ModelManager.formatSize(2_489_757_856L))
+    }
+}
