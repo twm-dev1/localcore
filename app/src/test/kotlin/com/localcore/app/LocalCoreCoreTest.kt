@@ -171,4 +171,13 @@ class LocalCoreCoreTest {
         assertEquals("encoder_model.ort", engine.findModelFile(files, "encode")?.name)
         assertEquals("decoder_model_merged.ort", engine.findModelFile(files, "decoder_model_merged", "merged")?.name)
     }
+
+    @Test
+    fun calendarExtractorParsesIsoTimestampsCleanly() {
+        val ms = CalendarEventExtractor.parseIsoToEpochMs("2026-12-30T19:00")
+        assertNotNull(ms)
+        val dateOnly = CalendarEventExtractor.parseIsoToEpochMs("2026-12-30")
+        assertNotNull(dateOnly)
+        assertEquals(null, CalendarEventExtractor.parseIsoToEpochMs("not-a-date"))
+    }
 }
