@@ -1,6 +1,8 @@
 package com.localcore.app
 
 import com.localcore.app.engine.AudioDecoder
+import com.localcore.app.engine.ModelRouter
+import com.localcore.app.models.InstalledModel
 import com.localcore.app.models.ModelCatalog
 import com.localcore.app.models.ModelManager
 import com.localcore.app.models.ModelRole
@@ -9,6 +11,7 @@ import com.localcore.app.security.AccessVerdict
 import com.localcore.app.security.ClientAppPolicy
 import com.localcore.sdk.Capability
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -82,5 +85,22 @@ class LocalCoreCoreTest {
             assertTrue("Invalid HTTPS URL for ${entry.id}", entry.url.startsWith("https://"))
         }
         assertEquals("2.49 GB", ModelManager.formatSize(2_489_757_856L))
+    }
+
+    @Test
+    fun modelRouterAutoSelectsCompatibleVisionLlm() {
+        val qwen = InstalledModel("qwen3-1.7b-q4_0", "Qwen3", ModelRole.LLM, "/qwen", 1000L, true)
+        val gemma4b = InstalledModel("gemma-3-4b-q4_0", "Gemma 3 4B", ModelRole.LLM, "/gemma", 2000L, true)
+        val mmproj = InstalledModel("gemma-3-4b-mmproj", "Vision", ModelRole.VISION_MMPROJ, "/mm", 800L, true, pairedLlmId = "gemma-3-4b")
+
+        // Even when default LLM is Qwen3 (text-only), Vision auto-routes to Gemma 3 4B + mmproj
+        val pair = ModelRouter.resolveVisionPair(
+            installed = listOf(qwen, gemma4b, mmproj),
+            defaultLlm = qwen,
+            defaultMmproj = mmproj,
+        )
+        assertNotNull(pair)
+        assertEquals("gemma-3-4b-q4_0", pair!!.llm.id)
+        assertEquals("gemma-3-4b-mmproj", pair.mmproj.id)
     }
 }

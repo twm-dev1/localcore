@@ -369,6 +369,17 @@ class LocalCoreClient(private val context: Context) {
         withContext(Dispatchers.IO) { svc.unloadModels() }
     }
 
+    companion object {
+        /**
+         * Creates an Intent that opens LocalCore directly to the Models tab filtered to [capability].
+         */
+        fun createSetupIntent(capability: Capability): Intent =
+            Intent(LocalCoreContract.ACTION_SETUP_CAPABILITY).apply {
+                setPackage(LocalCoreContract.SERVICE_PACKAGE)
+                putExtra(LocalCoreContract.EXTRA_CAPABILITY, capability.wireName)
+            }
+    }
+
     private fun streamRequest(payload: JSONObject): Flow<StreamEvent> = callbackFlow {
         val svc = try {
             connect()

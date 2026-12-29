@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
@@ -16,6 +17,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -45,6 +47,8 @@ import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.RadioButtonChecked
+import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Speed
@@ -91,6 +95,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.localcore.app.models.AsrFormat
 import com.localcore.app.models.CatalogModel
+import com.localcore.app.models.InstalledModel
 import com.localcore.app.models.ModelManager
 import com.localcore.app.models.ModelRole
 import com.localcore.app.security.ClientAppPolicy
@@ -99,6 +104,7 @@ import com.localcore.app.ui.LocalCoreUiState
 import com.localcore.app.ui.LocalCoreViewModel
 import com.localcore.app.ui.PlaygroundMode
 import com.localcore.sdk.Capability
+import com.localcore.sdk.LocalCoreContract
 import com.localcore.sdk.RewriteTone
 import com.localcore.sdk.SummaryStyle
 import kotlin.math.roundToInt
@@ -129,17 +135,34 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val initialFilterRole = parseDeepLinkRole(intent)
         setContent {
             MaterialTheme(colorScheme = LocalCoreColors) {
                 val state by viewModel.state.collectAsStateWithLifecycle()
-                LocalCoreApp(state = state, vm = viewModel)
+                LocalCoreApp(state = state, vm = viewModel, initialFilterRole = initialFilterRole)
             }
+        }
+    }
+
+    private fun parseDeepLinkRole(intent: Intent?): ModelRole? {
+        if (intent?.action != LocalCoreContract.ACTION_SETUP_CAPABILITY) return null
+        val cap = Capability.fromWire(intent.getStringExtra(LocalCoreContract.EXTRA_CAPABILITY).orEmpty())
+            ?: return null
+        return when (cap) {
+            Capability.TEXT -> ModelRole.LLM
+            Capability.VISION -> ModelRole.VISION_MMPROJ
+            Capability.SPEECH -> ModelRole.ASR
+            Capability.EMBEDDINGS -> ModelRole.EMBEDDINGS
         }
     }
 }
 
 @Composable
-private fun LocalCoreApp(state: LocalCoreUiState, vm: LocalCoreViewModel) {
+private fun LocalCoreApp(
+    state: LocalCoreUiState,
+    vm: LocalCoreViewModel,
+    initialFilterRole: ModelRole? = null,
+) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
 
     Scaffold(
@@ -185,7 +208,7 @@ private fun LocalCoreApp(state: LocalCoreUiState, vm: LocalCoreViewModel) {
                 .padding(padding),
         ) {
             when (selectedTab) {
-                0 -> ModelsTab(state, vm)
+                0 -> ModelsTab(state, vm, initialFilterRole)
                 1 -> PlaygroundTab(state, vm)
                 2 -> AppsTab(state, vm)
                 else -> EngineTab(state, vm)
@@ -195,22 +218,37 @@ private fun LocalCoreApp(state: LocalCoreUiState, vm: LocalCoreViewModel) {
 }
 
 @Composable
-private fun ModelsTab(state: LocalCoreUiState, vm: LocalCoreViewModel) {
+private fun ModelsTab(
+    state: LocalCoreUiState,
+    vm: LocalCoreViewModel,
+    initialFilterRole: ModelRole? = null,
+) {
+    // 0 = Installed & Defaults (grouped by function), 1 = Download Catalog (grouped by function)
+    var modelsSubView by rememberSaveable {
+        mutableIntStateOf(if (initialFilterRole != null) 1 else 0)
+    }
+    var selectedRoleFilter by remember { mutableStateOf<ModelRole?>(initialFilterRole) }
     var pendingImportRole by remember { mutableStateOf(ModelRole.LLM) }
+
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
             vm.importLocalModel(
                 uri = uri,
                 role = pendingImportRole,
-                asrFormat = if (pendingImportRole == ModelRole.ASR) AsrFormat.NONE else AsrFormat.NONE,
+                asrFormat = AsrFormat.NONE,
             )
         }
+    }
+
+    val visibleRoles = remember(selectedRoleFilter) {
+        if (selectedRoleFilter != null) listOf(selectedRoleFilter!!) else ModelRole.entries
     }
 
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        // 1. Hub Overview + Defaults per Function (clickable to jump to any function)
         item {
             SectionCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -227,7 +265,7 @@ private fun ModelsTab(state: LocalCoreUiState, vm: LocalCoreViewModel) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("LocalCore Hub", color = TextPrimary, fontSize = 19.sp, fontWeight = FontWeight.Bold)
                         Text(
-                            "Disk: ${ModelManager.formatSize(state.totalDiskBytes)} • :engine RSS ${state.telemetry.rssMb} MB",
+                            "${state.installed.size} local • Disk ${ModelManager.formatSize(state.totalDiskBytes)} • RAM ${state.telemetry.rssMb} MB",
                             color = AccentCyan,
                             fontSize = 12.sp,
                         )
@@ -240,44 +278,48 @@ private fun ModelsTab(state: LocalCoreUiState, vm: LocalCoreViewModel) {
                         Text("Unload", color = TextPrimary, fontSize = 12.sp)
                     }
                 }
+
                 Spacer(Modifier.height(12.dp))
+                Text(
+                    "DEFAULTS BY FUNCTION (TAP TO MANAGE)",
+                    color = AccentCyan,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.1.sp,
+                )
+                Spacer(Modifier.height(6.dp))
+
                 ModelRole.entries.forEach { role ->
+                    val localForRole = state.installed.filter { it.role == role }
                     val active = state.activeModel(role)
+                    val isSelected = selectedRoleFilter == role
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 2.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (isSelected) AccentCyan.copy(alpha = 0.12f) else Color.Transparent)
+                            .clickable {
+                                selectedRoleFilter = if (selectedRoleFilter == role) null else role
+                            }
+                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(role.displayName, color = TextMuted, fontSize = 12.sp)
-                        Text(
-                            text = active?.name ?: "Not installed",
-                            color = if (active != null) AccentEmerald else TextMuted,
-                            fontSize = 12.sp,
-                            fontWeight = if (active != null) FontWeight.Medium else FontWeight.Normal,
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(role.shortLabel, color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = active?.name ?: "No local model installed",
+                                color = if (active != null) AccentEmerald else TextMuted,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                            )
+                        }
+                        BadgePill(
+                            label = if (localForRole.isEmpty()) "NONE" else "${localForRole.size} LOCAL",
+                            color = if (localForRole.isEmpty()) AccentAmber else AccentCyan,
                         )
                     }
                 }
-                Spacer(Modifier.height(12.dp))
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                ) {
-                    ModelRole.entries.forEach { role ->
-                        OutlinedButton(
-                            onClick = {
-                                pendingImportRole = role
-                                filePicker.launch(arrayOf("*/*"))
-                            },
-                            border = BorderStroke(1.dp, CardBorder),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                        ) {
-                            Icon(Icons.Outlined.FolderOpen, null, tint = AccentCyan, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(5.dp))
-                            Text("Import ${role.displayName}", color = TextPrimary, fontSize = 11.sp)
-                        }
-                    }
-                }
+
                 if (state.lastBannerMessage.isNotBlank()) {
                     Spacer(Modifier.height(8.dp))
                     Text(state.lastBannerMessage, color = AccentAmber, fontSize = 12.sp)
@@ -285,70 +327,248 @@ private fun ModelsTab(state: LocalCoreUiState, vm: LocalCoreViewModel) {
             }
         }
 
-        val grouped = state.catalog.groupBy { it.role }
-        grouped.forEach { (role, entries) ->
-            item {
-                Text(
-                    text = role.displayName.uppercase(),
-                    color = AccentCyan,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.3.sp,
-                    modifier = Modifier.padding(top = 6.dp, start = 4.dp),
-                )
+        // 2. View Mode Switcher: Installed & Defaults vs Download Catalog
+        item {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Button(
+                    onClick = { modelsSubView = 0 },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (modelsSubView == 0) AccentEmerald else CardSurface,
+                        contentColor = if (modelsSubView == 0) Color(0xFF042018) else TextPrimary,
+                    ),
+                    border = if (modelsSubView == 0) null else BorderStroke(1.dp, CardBorder),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Local & Defaults (${state.installed.size})", fontSize = 12.sp, maxLines = 1)
+                }
+                Button(
+                    onClick = { modelsSubView = 1 },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (modelsSubView == 1) AccentCyan else CardSurface,
+                        contentColor = if (modelsSubView == 1) Color(0xFF041C2B) else TextPrimary,
+                    ),
+                    border = if (modelsSubView == 1) null else BorderStroke(1.dp, CardBorder),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Download Catalog (${state.catalog.size})", fontSize = 12.sp, maxLines = 1)
+                }
             }
-            items(entries, key = { it.id }) { entry ->
-                val installed = state.installed.firstOrNull { it.id == entry.id }
-                val isActive = state.activeModel(entry.role)?.id == entry.id
-                val dl = state.activeDownloads[entry.id]
-                CatalogModelCard(
-                    entry = entry,
-                    isInstalled = installed != null,
-                    isActive = isActive,
-                    download = dl,
-                    onDownload = { vm.downloadCatalogModel(entry) },
-                    onActivate = { vm.activateModel(entry.role, entry.id) },
-                    onDelete = { vm.deleteModel(entry.id) },
+            Spacer(Modifier.height(8.dp))
+
+            // 3. Function Filter Chips
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+            ) {
+                FilterChip(
+                    selected = selectedRoleFilter == null,
+                    onClick = { selectedRoleFilter = null },
+                    label = { Text("All Functions", fontSize = 11.sp) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = AccentEmerald.copy(alpha = 0.2f),
+                        selectedLabelColor = AccentEmerald,
+                    ),
                 )
+                ModelRole.entries.forEach { role ->
+                    val localCount = state.installed.count { it.role == role }
+                    FilterChip(
+                        selected = selectedRoleFilter == role,
+                        onClick = { selectedRoleFilter = if (selectedRoleFilter == role) null else role },
+                        label = { Text("${role.shortLabel} ($localCount)", fontSize = 11.sp) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = AccentCyan.copy(alpha = 0.2f),
+                            selectedLabelColor = AccentCyan,
+                        ),
+                    )
+                }
             }
         }
 
-        val customModels = state.installed.filter { inst -> state.catalog.none { it.id == inst.id } }
-        if (customModels.isNotEmpty()) {
-            item {
-                Text(
-                    text = "IMPORTED LOCAL MODELS",
-                    color = AccentCyan,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.3.sp,
-                    modifier = Modifier.padding(top = 6.dp, start = 4.dp),
-                )
+        if (modelsSubView == 0) {
+            // VIEW A: Locally Available Models & Defaults grouped cleanly by Function
+            visibleRoles.forEach { role ->
+                val localModels = state.installed.filter { it.role == role }
+                val activeId = state.activeModel(role)?.id
+                item(key = "local_group_${role.wireName}") {
+                    LocalFunctionGroupCard(
+                        role = role,
+                        localModels = localModels,
+                        activeModelId = activeId,
+                        onSelectDefault = { id -> vm.activateModel(role, id) },
+                        onDelete = { id -> vm.deleteModel(id) },
+                        onBrowseCatalog = {
+                            selectedRoleFilter = role
+                            modelsSubView = 1
+                        },
+                        onImportLocal = {
+                            pendingImportRole = role
+                            filePicker.launch(arrayOf("*/*"))
+                        },
+                    )
+                }
             }
-            items(customModels, key = { it.id }) { m ->
-                val isActive = state.activeModel(m.role)?.id == m.id
-                SectionCard {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+        } else {
+            // VIEW B: Download Catalog grouped by Function (with Set Default & Delete inline)
+            visibleRoles.forEach { role ->
+                val entries = state.catalog.filter { it.role == role }
+                item(key = "cat_hdr_${role.wireName}") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp, start = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(m.name, color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                             Text(
-                                "${m.role.displayName} • ${ModelManager.formatSize(m.sizeBytes)} • Local SAF import",
-                                color = TextMuted,
+                                text = role.displayName.uppercase(),
+                                color = AccentCyan,
                                 fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 1.2.sp,
                             )
+                            Text(role.functionSummary, color = TextMuted, fontSize = 11.sp)
                         }
-                        if (!isActive) {
-                            OutlinedButton(onClick = { vm.activateModel(m.role, m.id) }) {
-                                Text("Use", color = AccentEmerald, fontSize = 12.sp)
-                            }
-                        } else {
-                            BadgePill("ACTIVE", AccentEmerald)
-                        }
-                        IconButton(onClick = { vm.deleteModel(m.id) }) {
-                            Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete", tint = AccentCoral)
+                        OutlinedButton(
+                            onClick = {
+                                pendingImportRole = role
+                                filePicker.launch(arrayOf("*/*"))
+                            },
+                            border = BorderStroke(1.dp, CardBorder),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            Icon(Icons.Outlined.FolderOpen, null, tint = AccentCyan, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Import", color = TextPrimary, fontSize = 11.sp)
                         }
                     }
                 }
+                items(entries, key = { it.id }) { entry ->
+                    val installed = state.installed.firstOrNull { it.id == entry.id }
+                    val isActive = state.activeModel(entry.role)?.id == entry.id
+                    val dl = state.activeDownloads[entry.id]
+                    CatalogModelCard(
+                        entry = entry,
+                        isInstalled = installed != null,
+                        isActive = isActive,
+                        download = dl,
+                        onDownload = { vm.downloadCatalogModel(entry) },
+                        onActivate = { vm.activateModel(entry.role, entry.id) },
+                        onDelete = { vm.deleteModel(entry.id) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LocalFunctionGroupCard(
+    role: ModelRole,
+    localModels: List<InstalledModel>,
+    activeModelId: String?,
+    onSelectDefault: (String) -> Unit,
+    onDelete: (String) -> Unit,
+    onBrowseCatalog: () -> Unit,
+    onImportLocal: () -> Unit,
+) {
+    SectionCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(role.displayName, color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Text(role.functionSummary, color = TextMuted, fontSize = 11.sp)
+            }
+            BadgePill(
+                label = if (localModels.isEmpty()) "EMPTY" else "${localModels.size} INSTALLED",
+                color = if (localModels.isEmpty()) AccentAmber else AccentEmerald,
+            )
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        if (localModels.isEmpty()) {
+            Text(
+                "No local ${role.shortLabel} model installed yet.",
+                color = TextMuted,
+                fontSize = 12.sp,
+            )
+        } else {
+            localModels.forEachIndexed { idx, model ->
+                val isDefault = model.id == activeModelId
+                if (idx > 0) {
+                    HorizontalDivider(color = CardBorder, modifier = Modifier.padding(vertical = 6.dp))
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (isDefault) AccentEmerald.copy(alpha = 0.10f) else Color.Transparent)
+                        .clickable { onSelectDefault(model.id) }
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = if (isDefault) Icons.Outlined.RadioButtonChecked else Icons.Outlined.RadioButtonUnchecked,
+                        contentDescription = if (isDefault) "Default" else "Set as default",
+                        tint = if (isDefault) AccentEmerald else TextMuted,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = model.name,
+                                color = TextPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = if (isDefault) FontWeight.SemiBold else FontWeight.Normal,
+                            )
+                        }
+                        Text(
+                            text = buildString {
+                                append(ModelManager.formatSize(model.sizeBytes))
+                                append(if (model.sha256Verified) " • SHA-256 verified" else " • Local SAF import")
+                                if (isDefault) append(" • DEFAULT")
+                            },
+                            color = if (isDefault) AccentEmerald else TextMuted,
+                            fontSize = 11.sp,
+                        )
+                    }
+                    IconButton(
+                        onClick = { onDelete(model.id) },
+                        modifier = Modifier.size(32.dp),
+                    ) {
+                        Icon(
+                            Icons.Outlined.DeleteOutline,
+                            contentDescription = "Delete",
+                            tint = AccentCoral,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = onBrowseCatalog,
+                border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.5f)),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
+            ) {
+                Icon(Icons.Outlined.CloudDownload, null, tint = AccentCyan, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(5.dp))
+                Text("Browse ${role.shortLabel} Catalog", color = AccentCyan, fontSize = 11.sp)
+            }
+            OutlinedButton(
+                onClick = onImportLocal,
+                border = BorderStroke(1.dp, CardBorder),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
+            ) {
+                Icon(Icons.Outlined.FolderOpen, null, tint = TextPrimary, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(5.dp))
+                Text("Import File", color = TextPrimary, fontSize = 11.sp)
             }
         }
     }
@@ -944,6 +1164,19 @@ private fun EngineTab(state: LocalCoreUiState, vm: LocalCoreViewModel) {
                         FilterChip(
                             selected = state.settings.idleUnloadSeconds == sec,
                             onClick = { vm.updateSettings { it.copy(idleUnloadSeconds = sec) } },
+                            label = { Text(label, fontSize = 11.sp) },
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+                Text("RAM Budget Guard (Auto-Evict Idle Runtimes)", color = TextPrimary, fontSize = 13.sp)
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(3072 to "3 GB", 4096 to "4 GB", 6144 to "6 GB", 0 to "Unlimited").forEach { (mb, label) ->
+                        FilterChip(
+                            selected = state.settings.maxRamBudgetMb == mb,
+                            onClick = { vm.updateSettings { it.copy(maxRamBudgetMb = mb) } },
                             label = { Text(label, fontSize = 11.sp) },
                         )
                     }

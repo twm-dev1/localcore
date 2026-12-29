@@ -7,6 +7,8 @@ import kotlin.math.sqrt
 object LocalCoreContract {
     const val PROTOCOL_VERSION = 1
     const val SERVICE_ACTION = "com.localcore.action.AI_SERVICE"
+    const val ACTION_SETUP_CAPABILITY = "com.localcore.action.SETUP_CAPABILITY"
+    const val EXTRA_CAPABILITY = "com.localcore.extra.CAPABILITY"
     const val SERVICE_PACKAGE = "com.localcore.app"
     const val SERVICE_CLASS = "com.localcore.app.engine.LocalCoreEngineService"
 }

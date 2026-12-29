@@ -2,12 +2,17 @@ package com.localcore.app.models
 
 import org.json.JSONObject
 
-enum class ModelRole(val wireName: String, val displayName: String) {
-    LLM("llm", "Base LLM"),
-    VISION_MMPROJ("vision_mmproj", "Vision Projector"),
-    EMBEDDINGS("embeddings", "Embeddings"),
-    ASR("asr", "Speech-to-Text"),
-    VAD("vad", "Voice Activity (VAD)");
+enum class ModelRole(
+    val wireName: String,
+    val displayName: String,
+    val shortLabel: String,
+    val functionSummary: String,
+) {
+    LLM("llm", "Text & Reasoning (LLM)", "Text / LLM", "Chat, Summarize, Rewrite, Proofread, Translate"),
+    ASR("asr", "Speech-to-Text (ASR)", "Speech", "Recorder, Voice Notes, Live Microphone"),
+    VAD("vad", "Voice Activity (VAD)", "VAD", "Timestamps & Silence Splitting for Speech"),
+    VISION_MMPROJ("vision_mmproj", "Vision Projector (mmproj)", "Vision", "Offline Image Description & Camera OCR"),
+    EMBEDDINGS("embeddings", "Embeddings (RAG)", "Embeddings", "Notebook & Journal Semantic Search");
 
     companion object {
         fun fromWire(value: String): ModelRole? = entries.firstOrNull { it.wireName == value }
@@ -80,6 +85,7 @@ data class EngineSettings(
     val quantizedKvCache: Boolean = true,
     val pinBigCores: Boolean = true,
     val idleUnloadSeconds: Int = 120,
+    val maxRamBudgetMb: Int = 4096,
     val backendPreference: String = "CPU_KLEIDIAI_ARMV9",
 ) {
     fun toJson(): JSONObject = JSONObject()
@@ -88,6 +94,7 @@ data class EngineSettings(
         .put("quantizedKvCache", quantizedKvCache)
         .put("pinBigCores", pinBigCores)
         .put("idleUnloadSeconds", idleUnloadSeconds)
+        .put("maxRamBudgetMb", maxRamBudgetMb)
         .put("backendPreference", backendPreference)
 
     companion object {
@@ -97,6 +104,7 @@ data class EngineSettings(
             quantizedKvCache = obj.optBoolean("quantizedKvCache", true),
             pinBigCores = obj.optBoolean("pinBigCores", true),
             idleUnloadSeconds = obj.optInt("idleUnloadSeconds", 120).coerceIn(0, 3600),
+            maxRamBudgetMb = obj.optInt("maxRamBudgetMb", 4096).coerceIn(0, 16384),
             backendPreference = obj.optString("backendPreference", "CPU_KLEIDIAI_ARMV9"),
         )
     }

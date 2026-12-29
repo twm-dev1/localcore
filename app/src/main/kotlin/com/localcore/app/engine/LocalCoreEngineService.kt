@@ -78,6 +78,38 @@ class LocalCoreEngineService : Service() {
         }
     }
 
+    private fun readProcessRssMb(): Long = runCatching {
+        JSONObject(LlamaNative.nativeGetHardwareInfoJson()).optLong("rssMb", 0L)
+    }.getOrDefault(0L)
+
+    /**
+     * Soft LRU RAM guard: if loading a heavy runtime would push `:engine` RSS above the configured
+     * budget, evicts idle peer runtimes automatically before loading.
+     */
+    private fun enforceRamBudgetBeforeLoading(incoming: Capability, estimatedIncomingMb: Long) {
+        val budgetMb = ModelManager.loadSettings(applicationContext).maxRamBudgetMb
+        if (budgetMb <= 0) return
+        val currentRssMb = readProcessRssMb()
+        if (currentRssMb + estimatedIncomingMb <= budgetMb) return
+
+        when (incoming) {
+            Capability.TEXT, Capability.VISION -> {
+                if (liveSessions.isEmpty() && speechEngine.isAsrLoaded) {
+                    speechExecutor.execute { runCatching { speechEngine.unloadAll() } }
+                }
+            }
+            Capability.SPEECH -> {
+                llmExecutor.execute { runCatching { LlamaNative.nativeUnloadLlm() } }
+            }
+            Capability.EMBEDDINGS -> {
+                // Embeddings (~45 MB) rarely trigger eviction; only evict idle speech if very tight
+                if (liveSessions.isEmpty() && speechEngine.isAsrLoaded) {
+                    speechExecutor.execute { runCatching { speechEngine.unloadAll() } }
+                }
+            }
+        }
+    }
+
     private fun performUnloadAll() {
         llmExecutor.execute { runCatching { LlamaNative.nativeUnloadLlm() } }
         embedExecutor.execute { runCatching { LlamaNative.nativeUnloadEmbed() } }
@@ -116,10 +148,13 @@ class LocalCoreEngineService : Service() {
             val reg = ModelManager.loadRegistry(applicationContext)
             return when (cap) {
                 Capability.TEXT -> if (reg.activeModel(ModelRole.LLM) != null) FeatureStatus.AVAILABLE.code else FeatureStatus.DOWNLOADABLE.code
-                Capability.VISION -> if (reg.activeModel(ModelRole.LLM) != null && reg.activeModel(ModelRole.VISION_MMPROJ) != null) {
-                    FeatureStatus.AVAILABLE.code
-                } else {
-                    FeatureStatus.DOWNLOADABLE.code
+                Capability.VISION -> {
+                    val pair = ModelRouter.resolveVisionPair(
+                        installed = reg.installed,
+                        defaultLlm = reg.activeModel(ModelRole.LLM),
+                        defaultMmproj = reg.activeModel(ModelRole.VISION_MMPROJ),
+                    )
+                    if (pair != null) FeatureStatus.AVAILABLE.code else FeatureStatus.DOWNLOADABLE.code
                 }
                 Capability.EMBEDDINGS -> if (reg.activeModel(ModelRole.EMBEDDINGS) != null) FeatureStatus.AVAILABLE.code else FeatureStatus.DOWNLOADABLE.code
                 Capability.SPEECH -> if (reg.activeModel(ModelRole.ASR) != null) FeatureStatus.AVAILABLE.code else FeatureStatus.DOWNLOADABLE.code
@@ -174,9 +209,10 @@ class LocalCoreEngineService : Service() {
                     }
                     val settings = ModelManager.loadSettings(applicationContext)
                     val mmprojPath = reg.activeModel(ModelRole.VISION_MMPROJ)
-                        ?.takeIf { it.pairedLlmId == null || llm.id.startsWith(it.pairedLlmId) }
+                        ?.takeIf { ModelRouter.isCompatible(llm, it.pairedLlmId) }
                         ?.localPath.orEmpty()
 
+                    enforceRamBudgetBeforeLoading(Capability.TEXT, (llm.sizeBytes / 1_000_000L).coerceAtLeast(512L))
                     val loadRes = JSONObject(
                         LlamaNative.nativeLoadLlm(
                             modelPath = llm.localPath,
@@ -261,9 +297,12 @@ class LocalCoreEngineService : Service() {
                 try {
                     touchActivity()
                     val reg = ModelManager.loadRegistry(applicationContext)
-                    val llm = reg.activeModel(ModelRole.LLM)
-                    val mmproj = reg.activeModel(ModelRole.VISION_MMPROJ)
-                    if (llm == null || mmproj == null) {
+                    val visionPair = ModelRouter.resolveVisionPair(
+                        installed = reg.installed,
+                        defaultLlm = reg.activeModel(ModelRole.LLM),
+                        defaultMmproj = reg.activeModel(ModelRole.VISION_MMPROJ),
+                    )
+                    if (visionPair == null) {
                         callback.onError(
                             requestId,
                             FeatureStatus.DOWNLOADABLE.code,
@@ -271,7 +310,13 @@ class LocalCoreEngineService : Service() {
                         )
                         return@execute
                     }
+                    val llm = visionPair.llm
+                    val mmproj = visionPair.mmproj
                     val settings = ModelManager.loadSettings(applicationContext)
+                    enforceRamBudgetBeforeLoading(
+                        Capability.VISION,
+                        ((llm.sizeBytes + mmproj.sizeBytes) / 1_000_000L).coerceAtLeast(1024L),
+                    )
                     val loadRes = JSONObject(
                         LlamaNative.nativeLoadLlm(
                             modelPath = llm.localPath,
@@ -420,7 +465,7 @@ class LocalCoreEngineService : Service() {
                     val opts = runCatching { JSONObject(optionsJson) }.getOrDefault(JSONObject())
                     val useVad = opts.optBoolean("useVad", true)
                     val settings = ModelManager.loadSettings(applicationContext)
-
+                    enforceRamBudgetBeforeLoading(Capability.SPEECH, (asrModel.sizeBytes / 1_000_000L).coerceAtLeast(256L))
                     speechEngine.ensureAsrLoaded(asrModel, settings.threads)
                     if (useVad) {
                         speechEngine.ensureVadLoaded(reg.activeModel(ModelRole.VAD))
@@ -473,6 +518,7 @@ class LocalCoreEngineService : Service() {
                     val asrModel = reg.activeModel(ModelRole.ASR)
                         ?: error("No Speech-to-Text model installed. Download Moonshine or Parakeet in Models.")
                     val settings = ModelManager.loadSettings(applicationContext)
+                    enforceRamBudgetBeforeLoading(Capability.SPEECH, (asrModel.sizeBytes / 1_000_000L).coerceAtLeast(256L))
                     speechEngine.ensureAsrLoaded(asrModel, settings.threads)
                     speechEngine.ensureVadLoaded(reg.activeModel(ModelRole.VAD))
                 } catch (t: Throwable) {
