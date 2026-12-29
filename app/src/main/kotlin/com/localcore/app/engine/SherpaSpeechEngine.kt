@@ -96,7 +96,7 @@ class SherpaSpeechEngine {
                     whisper = OfflineWhisperModelConfig().apply {
                         encoder = enc.absolutePath
                         decoder = dec.absolutePath
-                        language = "en"
+                        language = ""
                         task = "transcribe"
                     }
                 }

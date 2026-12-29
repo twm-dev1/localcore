@@ -67,6 +67,7 @@ ggml_threadpool_t create_tuned_threadpool(int n_threads, bool pin_big_cores, std
     auto params = ggml_threadpool_params_default(std::max(1, n_threads));
     params.prio = GGML_SCHED_PRIO_HIGH;
     params.poll = 80; // Low-latency spin-wait between layers during decode
+    params.paused = true; // Start paused so worker threads sleep immediately until inference starts
 
     if (pin_big_cores) {
         auto sorted = detect_sorted_cores();
@@ -87,6 +88,16 @@ ggml_threadpool_t create_tuned_threadpool(int n_threads, bool pin_big_cores, std
     }
     return ggml_threadpool_new(&params);
 }
+
+struct ThreadpoolResumeGuard {
+    ggml_threadpool_t tp;
+    explicit ThreadpoolResumeGuard(ggml_threadpool_t pool) : tp(pool) {
+        if (tp) ggml_threadpool_resume(tp);
+    }
+    ~ThreadpoolResumeGuard() {
+        if (tp) ggml_threadpool_pause(tp);
+    }
+};
 
 struct LlmHolder {
     llama_model * model = nullptr;
@@ -602,6 +613,7 @@ Java_com_localcore_app_engine_LlamaNative_nativeGenerateChat(
     if (!g_llm.ctx || !g_llm.model) {
         return env->NewStringUTF("{\"ok\":false,\"error\":\"No LLM model is loaded\"}");
     }
+    ThreadpoolResumeGuard tp_guard(g_llm.threadpool);
 
     g_cancel_flag.store(false, std::memory_order_relaxed);
     const auto total_start = std::chrono::steady_clock::now();
@@ -686,6 +698,7 @@ Java_com_localcore_app_engine_LlamaNative_nativeDescribeImage(
     if (!g_llm.mtmd || !mtmd_support_vision(g_llm.mtmd)) {
         return env->NewStringUTF("{\"ok\":false,\"error\":\"No vision projector (mmproj) is loaded with this LLM\"}");
     }
+    ThreadpoolResumeGuard tp_guard(g_llm.threadpool);
 
     g_cancel_flag.store(false, std::memory_order_relaxed);
     const auto total_start = std::chrono::steady_clock::now();

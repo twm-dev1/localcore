@@ -19,7 +19,35 @@ object TaskPromptBuilder {
         val jsonGrammar: Boolean,
     )
 
-    fun build(requestJson: String): BuiltPrompt {
+    private val languageCodes = mapOf(
+        "english" to "en",
+        "spanish" to "es",
+        "russian" to "ru",
+        "german" to "de",
+        "french" to "fr",
+        "italian" to "it",
+        "portuguese" to "pt",
+        "dutch" to "nl",
+        "polish" to "pl",
+        "ukrainian" to "uk",
+        "swedish" to "sv",
+        "norwegian" to "no",
+        "danish" to "da",
+        "finnish" to "fi",
+        "czech" to "cs",
+        "greek" to "el",
+        "turkish" to "tr",
+        "arabic" to "ar",
+        "hebrew" to "he",
+        "hindi" to "hi",
+        "japanese" to "ja",
+        "korean" to "ko",
+        "chinese" to "zh",
+        "vietnamese" to "vi",
+        "thai" to "th",
+    )
+
+    fun build(requestJson: String, modelId: String = ""): BuiltPrompt {
         val req = JSONObject(requestJson)
         val task = req.optString("task", "prompt").lowercase()
         val opts = req.optJSONObject("options") ?: JSONObject()
@@ -74,19 +102,13 @@ object TaskPromptBuilder {
                 )
             }
 
-            "translate" -> {
-                val input = req.optString("input", "").trim()
-                val src = req.optString("sourceLang", "auto")
-                val dst = req.optString("targetLang", "English")
-                val srcClause = if (src.equals("auto", true) || src.isBlank()) "" else " from $src"
-                listOf(
-                    ChatMessage(
-                        "system",
-                        "You are an accurate on-device translator. Translate the user's text$srcClause into $dst. Output only the natural translation with no commentary.",
-                    ),
-                    ChatMessage("user", input),
-                )
-            }
+            "translate" -> buildTranslateMessages(
+                input = req.optString("input", "").trim(),
+                sourceLang = req.optString("sourceLang", "auto").trim(),
+                targetLang = req.optString("targetLang", "English").trim().ifEmpty { "English" },
+                register = req.optString("register", "auto").trim().lowercase(),
+                modelId = modelId,
+            )
 
             else -> {
                 val arr = req.optJSONArray("messages") ?: JSONArray()
@@ -104,14 +126,57 @@ object TaskPromptBuilder {
             }
         }
 
+        val defaultTemp = if (task == "translate" && modelId.contains("translategemma", ignoreCase = true)) 0.05 else 0.4
         return BuiltPrompt(
             roles = messages.map { it.role }.toTypedArray(),
             contents = messages.map { it.content }.toTypedArray(),
             maxTokens = opts.optInt("maxTokens", 512).coerceIn(8, 4096),
-            temperature = opts.optDouble("temperature", 0.4).toFloat().coerceIn(0f, 2f),
+            temperature = opts.optDouble("temperature", defaultTemp).toFloat().coerceIn(0f, 2f),
             topP = opts.optDouble("topP", 0.9).toFloat().coerceIn(0.05f, 1f),
-            repeatPenalty = opts.optDouble("repeatPenalty", 1.08).toFloat().coerceIn(1f, 2f),
+            repeatPenalty = opts.optDouble("repeatPenalty", 1.05).toFloat().coerceIn(1f, 2f),
             jsonGrammar = opts.optBoolean("jsonGrammar", false),
         )
+    }
+
+    internal fun buildTranslateMessages(
+        input: String,
+        sourceLang: String,
+        targetLang: String,
+        register: String = "auto",
+        modelId: String = "",
+    ): List<ChatMessage> {
+        val dst = targetLang.trim().ifEmpty { "English" }
+        val src = sourceLang.trim()
+        val registerClause = when (register.trim().lowercase()) {
+            "formal" -> " Use a polite, formal register."
+            "casual" -> " Use a natural, casual/informal register."
+            else -> ""
+        }
+        val isTranslateGemma = modelId.contains("translategemma", ignoreCase = true)
+        val isAuto = src.equals("auto", ignoreCase = true) || src.isBlank()
+
+        return if (isTranslateGemma) {
+            val dstCode = languageCodes[dst.lowercase()] ?: dst.lowercase().take(2)
+            val srcLabel = if (isAuto) "the original language" else {
+                val srcCode = languageCodes[src.lowercase()]
+                if (srcCode != null) "$src ($srcCode)" else src
+            }
+            val prompt = buildString {
+                append("You are a professional $srcLabel to $dst ($dstCode) translator. ")
+                append("Your goal is to accurately convey the meaning and nuances of the original text while adhering to $dst grammar, vocabulary, and cultural sensitivities.$registerClause\n")
+                append("Produce only the $dst translation, without any additional explanations or commentary. Please translate the following text into $dst:\n\n\n")
+                append(input)
+            }
+            listOf(ChatMessage("user", prompt))
+        } else {
+            val srcClause = if (isAuto) "" else " from $src"
+            listOf(
+                ChatMessage(
+                    "system",
+                    "You are an accurate on-device translator. Translate the user's text$srcClause into $dst.$registerClause Output only the natural translation with no commentary or quotes.",
+                ),
+                ChatMessage("user", input),
+            )
+        }
     }
 }

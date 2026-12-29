@@ -2,6 +2,7 @@ package com.localcore.app
 
 import com.localcore.app.engine.AudioDecoder
 import com.localcore.app.engine.ModelRouter
+import com.localcore.app.engine.TaskPromptBuilder
 import com.localcore.app.models.InstalledModel
 import com.localcore.app.models.ModelCatalog
 import com.localcore.app.models.ModelManager
@@ -127,5 +128,31 @@ class LocalCoreCoreTest {
         assertEquals(30_000L, rec.totalAudioMs)
         assertEquals(2, snap.recentEvents.size)
         assertEquals("summarize", snap.recentEvents.first().task)
+    }
+
+    @Test
+    fun translatePromptFormatsTranslateGemmaAndRegisterCleanly() {
+        val tg = TaskPromptBuilder.buildTranslateMessages(
+            input = "Good morning",
+            sourceLang = "English",
+            targetLang = "Russian",
+            register = "formal",
+            modelId = "translategemma-4b-q4",
+        )
+        assertEquals(1, tg.size)
+        assertEquals("user", tg[0].role)
+        assertTrue(tg[0].content.contains("English (en) to Russian (ru)"))
+        assertTrue(tg[0].content.contains("formal"))
+
+        val generic = TaskPromptBuilder.buildTranslateMessages(
+            input = "Good morning",
+            sourceLang = "English",
+            targetLang = "Russian",
+            register = "formal",
+            modelId = "gemma-3-4b-q4_0",
+        )
+        assertEquals(2, generic.size)
+        assertEquals("system", generic[0].role)
+        assertTrue(generic[0].content.contains("formal"))
     }
 }

@@ -150,7 +150,11 @@ class LocalCoreEngineService : Service() {
 
             val reg = ModelManager.loadRegistry(applicationContext)
             return when (cap) {
-                Capability.TEXT -> if (reg.activeModel(ModelRole.LLM) != null) FeatureStatus.AVAILABLE.code else FeatureStatus.DOWNLOADABLE.code
+                Capability.TEXT -> if (reg.activeModel(ModelRole.LLM) != null || reg.activeModel(ModelRole.TRANSLATION) != null) {
+                    FeatureStatus.AVAILABLE.code
+                } else {
+                    FeatureStatus.DOWNLOADABLE.code
+                }
                 Capability.VISION -> {
                     val pair = ModelRouter.resolveVisionPair(
                         installed = reg.installed,
@@ -183,6 +187,7 @@ class LocalCoreEngineService : Service() {
                 put("quantizedKvCache", settings.quantizedKvCache)
                 put("idleUnloadSeconds", settings.idleUnloadSeconds)
                 put("activeLlm", reg.activeModel(ModelRole.LLM)?.name ?: JSONObject.NULL)
+                put("activeTranslation", reg.activeModel(ModelRole.TRANSLATION)?.name ?: JSONObject.NULL)
                 put("activeVision", reg.activeModel(ModelRole.VISION_MMPROJ)?.name ?: JSONObject.NULL)
                 put("activeEmbeddings", reg.activeModel(ModelRole.EMBEDDINGS)?.name ?: JSONObject.NULL)
                 put("activeAsr", reg.activeModel(ModelRole.ASR)?.name ?: JSONObject.NULL)
@@ -208,9 +213,13 @@ class LocalCoreEngineService : Service() {
                 try {
                     touchActivity()
                     val reg = ModelManager.loadRegistry(applicationContext)
-                    val llm = reg.activeModel(ModelRole.LLM)
+                    val llm = if (taskName == "translate") {
+                        reg.activeModel(ModelRole.TRANSLATION) ?: reg.activeModel(ModelRole.LLM)
+                    } else {
+                        reg.activeModel(ModelRole.LLM) ?: reg.activeModel(ModelRole.TRANSLATION)
+                    }
                     if (llm == null) {
-                        callback.onError(requestId, FeatureStatus.DOWNLOADABLE.code, "No LLM model installed. Download one in LocalCore -> Models.")
+                        callback.onError(requestId, FeatureStatus.DOWNLOADABLE.code, "No text or translation model installed. Download one in LocalCore -> Models.")
                         return@execute
                     }
                     val settings = ModelManager.loadSettings(applicationContext)
@@ -239,7 +248,7 @@ class LocalCoreEngineService : Service() {
                         return@execute
                     }
 
-                    val built = TaskPromptBuilder.build(requestJson)
+                    val built = TaskPromptBuilder.build(requestJson, modelId = llm.id)
                     val full = StringBuilder()
                     val metricsJson = LlamaNative.nativeGenerateChat(
                         roles = built.roles,
@@ -605,16 +614,25 @@ class LocalCoreEngineService : Service() {
                 if (session.finished.get()) return@execute
                 for (f in floats) session.pcmBuffer.add(f)
 
-                // Emit live partial transcription every ~2.5 seconds of audio for responsive UX
+                // Emit live partial transcription every ~2.5s only when recent audio contains speech energy (saves battery)
                 val newSamples = session.pcmBuffer.size - session.lastPartialDecodeSamples
                 if (newSamples >= 16_000 * 2.5 && speechEngine.isAsrLoaded) {
+                    val checkStart = session.lastPartialDecodeSamples
                     session.lastPartialDecodeSamples = session.pcmBuffer.size
-                    val windowLen = minOf(session.pcmBuffer.size, 16_000 * 15)
-                    val start = session.pcmBuffer.size - windowLen
-                    val window = FloatArray(windowLen) { i -> session.pcmBuffer[start + i] }
-                    val partial = runCatching { speechEngine.decodeChunk(window).trim() }.getOrDefault("")
-                    if (partial.isNotEmpty()) {
-                        runCatching { session.callback.onPartial(sessionId, partial) }
+                    var sumSq = 0.0
+                    for (i in checkStart until session.pcmBuffer.size) {
+                        val s = session.pcmBuffer[i].toDouble()
+                        sumSq += s * s
+                    }
+                    val recentRms = kotlin.math.sqrt(sumSq / newSamples.coerceAtLeast(1)).toFloat()
+                    if (recentRms >= 0.008f) {
+                        val windowLen = minOf(session.pcmBuffer.size, 16_000 * 15)
+                        val start = session.pcmBuffer.size - windowLen
+                        val window = FloatArray(windowLen) { i -> session.pcmBuffer[start + i] }
+                        val partial = runCatching { speechEngine.decodeChunk(window).trim() }.getOrDefault("")
+                        if (partial.isNotEmpty()) {
+                            runCatching { session.callback.onPartial(sessionId, partial) }
+                        }
                     }
                 }
             }
