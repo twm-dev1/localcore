@@ -2,7 +2,10 @@ package com.localcore.app
 
 import com.localcore.app.engine.AudioDecoder
 import com.localcore.app.engine.ModelRouter
+import com.localcore.app.engine.SherpaSpeechEngine
 import com.localcore.app.engine.TaskPromptBuilder
+import com.localcore.app.models.AsrFormat
+import java.io.File
 import com.localcore.app.models.InstalledModel
 import com.localcore.app.models.ModelCatalog
 import com.localcore.app.models.ModelManager
@@ -154,5 +157,18 @@ class LocalCoreCoreTest {
         assertEquals(2, generic.size)
         assertEquals("system", generic[0].role)
         assertTrue(generic[0].content.contains("formal"))
+    }
+
+    @Test
+    fun sherpaEngineResolvesMoonshineOrtWeights() {
+        val engine = SherpaSpeechEngine()
+        val files = listOf(
+            File("/tmp/moonshine/encoder_model.ort"),
+            File("/tmp/moonshine/decoder_model_merged.ort"),
+            File("/tmp/moonshine/tokens.txt"),
+        )
+        assertEquals(AsrFormat.MOONSHINE, engine.detectAsrFormat(AsrFormat.NONE, files))
+        assertEquals("encoder_model.ort", engine.findModelFile(files, "encode")?.name)
+        assertEquals("decoder_model_merged.ort", engine.findModelFile(files, "decoder_model_merged", "merged")?.name)
     }
 }

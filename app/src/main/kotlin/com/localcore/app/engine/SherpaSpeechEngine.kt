@@ -52,14 +52,14 @@ class SherpaSpeechEngine {
 
             when (format) {
                 AsrFormat.MOONSHINE -> {
-                    val pre = findOnnx(files, "preprocess")
-                    val enc = findOnnx(files, "encode")
-                    val merged = findOnnx(files, "decoder_model_merged", "merged")
-                    val uncached = findOnnx(files, "uncached_decode")
-                    val cached = findOnnx(files, "cached_decode")
+                    val pre = findModelFile(files, "preprocess")
+                    val enc = findModelFile(files, "encode")
+                    val merged = findModelFile(files, "decoder_model_merged", "merged")
+                    val uncached = findModelFile(files, "uncached_decode")
+                    val cached = findModelFile(files, "cached_decode")
                     moonshine = OfflineMoonshineModelConfig().apply {
                         preprocessor = pre?.absolutePath.orEmpty()
-                        encoder = enc?.absolutePath ?: error("Missing Moonshine encoder .onnx")
+                        encoder = enc?.absolutePath ?: error("Missing Moonshine encoder (.onnx/.ort)")
                         if (merged != null) {
                             mergedDecoder = merged.absolutePath
                         } else {
@@ -70,9 +70,9 @@ class SherpaSpeechEngine {
                 }
 
                 AsrFormat.PARAKEET_TDT -> {
-                    val enc = findOnnx(files, "encoder") ?: error("Missing transducer encoder .onnx")
-                    val dec = findOnnx(files, "decoder") ?: error("Missing transducer decoder .onnx")
-                    val joiner = findOnnx(files, "joiner") ?: error("Missing transducer joiner .onnx")
+                    val enc = findModelFile(files, "encoder") ?: error("Missing transducer encoder (.onnx/.ort)")
+                    val dec = findModelFile(files, "decoder") ?: error("Missing transducer decoder (.onnx/.ort)")
+                    val joiner = findModelFile(files, "joiner") ?: error("Missing transducer joiner (.onnx/.ort)")
                     transducer = OfflineTransducerModelConfig().apply {
                         encoder = enc.absolutePath
                         decoder = dec.absolutePath
@@ -82,7 +82,7 @@ class SherpaSpeechEngine {
                 }
 
                 AsrFormat.SENSE_VOICE -> {
-                    val m = findOnnx(files, "model.int8", "model") ?: error("Missing SenseVoice model .onnx")
+                    val m = findModelFile(files, "model.int8", "model") ?: error("Missing SenseVoice model (.onnx/.ort)")
                     senseVoice = OfflineSenseVoiceModelConfig().apply {
                         this.model = m.absolutePath
                         language = ""
@@ -91,8 +91,8 @@ class SherpaSpeechEngine {
                 }
 
                 AsrFormat.WHISPER, AsrFormat.NONE -> {
-                    val enc = findOnnx(files, "encoder") ?: error("Missing Whisper encoder .onnx")
-                    val dec = findOnnx(files, "decoder") ?: error("Missing Whisper decoder .onnx")
+                    val enc = findModelFile(files, "encoder") ?: error("Missing Whisper encoder (.onnx/.ort)")
+                    val dec = findModelFile(files, "decoder") ?: error("Missing Whisper decoder (.onnx/.ort)")
                     whisper = OfflineWhisperModelConfig().apply {
                         encoder = enc.absolutePath
                         decoder = dec.absolutePath
@@ -255,27 +255,30 @@ class SherpaSpeechEngine {
         unloadVad()
     }
 
-    private fun detectAsrFormat(hint: AsrFormat, files: List<File>): AsrFormat {
+    internal fun detectAsrFormat(hint: AsrFormat, files: List<File>): AsrFormat {
         if (hint != AsrFormat.NONE) return hint
         val names = files.map { it.name.lowercase() }
         return when {
-            names.any { it.contains("joiner") && it.endsWith(".onnx") } -> AsrFormat.PARAKEET_TDT
-            names.any { it.contains("merged") || it.contains("uncached_decode") || it.contains("preprocess") } -> AsrFormat.MOONSHINE
+            names.any { it.contains("joiner") && isModelWeight(it) } -> AsrFormat.PARAKEET_TDT
+            names.any { (it.contains("merged") || it.contains("uncached_decode") || it.contains("preprocess")) && isModelWeight(it) } -> AsrFormat.MOONSHINE
             names.any { it.contains("sense") || (it == "model.int8.onnx" && names.none { n -> n.contains("encoder") }) } -> AsrFormat.SENSE_VOICE
             else -> AsrFormat.WHISPER
         }
     }
 
-    private fun findOnnx(files: List<File>, vararg patterns: String): File? {
-        val onnxFiles = files.filter { it.name.endsWith(".onnx", ignoreCase = true) }
+    internal fun findModelFile(files: List<File>, vararg patterns: String): File? {
+        val modelFiles = files.filter { isModelWeight(it.name) }
         for (pat in patterns) {
-            val int8Match = onnxFiles.firstOrNull {
+            val int8Match = modelFiles.firstOrNull {
                 it.name.contains(pat, ignoreCase = true) && it.name.contains("int8", ignoreCase = true)
             }
             if (int8Match != null) return int8Match
-            val anyMatch = onnxFiles.firstOrNull { it.name.contains(pat, ignoreCase = true) }
+            val anyMatch = modelFiles.firstOrNull { it.name.contains(pat, ignoreCase = true) }
             if (anyMatch != null) return anyMatch
         }
         return null
     }
+
+    private fun isModelWeight(name: String): Boolean =
+        name.endsWith(".onnx", ignoreCase = true) || name.endsWith(".ort", ignoreCase = true)
 }
