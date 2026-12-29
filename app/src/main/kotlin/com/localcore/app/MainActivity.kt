@@ -355,6 +355,7 @@ private fun ModelsTab(
             role = installed.role,
             sizeText = ModelManager.formatSize(installed.sizeBytes),
             description = catalogEntry?.description ?: "Imported local model file.",
+            sourceUrl = catalogEntry?.url,
             sha256 = catalogEntry?.sha256,
             verified = installed.sha256Verified,
             localPath = installed.localPath,
@@ -379,6 +380,7 @@ private fun ModelsTab(
             role = entry.role,
             sizeText = ModelManager.formatSize(entry.sizeBytes),
             description = entry.description,
+            sourceUrl = entry.url,
             sha256 = entry.sha256,
             verified = installed?.sha256Verified,
             localPath = installed?.localPath,
@@ -739,6 +741,7 @@ private fun ModelDetailsSheet(
     role: ModelRole,
     sizeText: String,
     description: String,
+    sourceUrl: String?,
     sha256: String?,
     verified: Boolean?,
     localPath: String?,
@@ -769,6 +772,13 @@ private fun ModelDetailsSheet(
             DetailRow("Capability", role.displayName)
             DetailRow("Package", technicalName)
             DetailRow("Size", sizeText)
+            if (!sourceUrl.isNullOrBlank()) {
+                val shortSource = sourceUrl
+                    .removePrefix("https://")
+                    .replace("/resolve/main/", "/")
+                    .replace("/releases/download/", "/")
+                DetailRow("Source", shortSource)
+            }
             if (verified != null) {
                 DetailRow("Integrity", if (verified) "SHA-256 verified" else "Imported locally")
             }
@@ -1190,7 +1200,7 @@ private fun SettingsTab(
     var showSigningKeyDialog by remember { mutableStateOf(false) }
 
     if (showRamDialog) {
-        val options = listOf(3072 to "3 GB", 4096 to "4 GB", 6144 to "6 GB", 0 to "Unlimited")
+        val options = listOf(3072 to "3 GB", 4096 to "4 GB", 6144 to "6 GB", 8192 to "8 GB", 0 to "Unlimited")
         SingleChoiceSettingDialog(
             title = "Memory limit",
             options = options,
