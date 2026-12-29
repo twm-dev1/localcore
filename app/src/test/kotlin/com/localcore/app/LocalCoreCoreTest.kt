@@ -9,6 +9,9 @@ import com.localcore.app.models.ModelRole
 import com.localcore.app.security.AccessPolicyEvaluator
 import com.localcore.app.security.AccessVerdict
 import com.localcore.app.security.ClientAppPolicy
+import com.localcore.app.security.UsageAuditManager
+import com.localcore.app.security.UsageAuditSnapshot
+import com.localcore.app.security.UsageEvent
 import com.localcore.sdk.Capability
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -102,5 +105,27 @@ class LocalCoreCoreTest {
         assertNotNull(pair)
         assertEquals("gemma-3-4b-q4_0", pair!!.llm.id)
         assertEquals("gemma-3-4b-mmproj", pair.mmproj.id)
+    }
+
+    @Test
+    fun usageAuditAggregatesMetadataWithoutContent() {
+        var snap = UsageAuditSnapshot()
+        snap = UsageAuditManager.applyEvent(
+            snap,
+            UsageEvent(1000L, "com.localcore.recorder", "LocalRecorder", "SUITE", Capability.SPEECH, "live_transcribe", 1200L, audioMs = 30_000L),
+        )
+        snap = UsageAuditManager.applyEvent(
+            snap,
+            UsageEvent(2000L, "com.localcore.recorder", "LocalRecorder", "SUITE", Capability.TEXT, "summarize", 2400L, tokensGenerated = 65),
+        )
+        assertEquals(1, snap.appSummaries.size)
+        val rec = snap.appSummaries.first()
+        assertEquals(2, rec.totalRequests)
+        assertEquals(1, rec.speechRequests)
+        assertEquals(1, rec.textRequests)
+        assertEquals(65L, rec.totalTokens)
+        assertEquals(30_000L, rec.totalAudioMs)
+        assertEquals(2, snap.recentEvents.size)
+        assertEquals("summarize", snap.recentEvents.first().task)
     }
 }

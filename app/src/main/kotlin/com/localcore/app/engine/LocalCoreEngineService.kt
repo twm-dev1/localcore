@@ -11,6 +11,8 @@ import com.localcore.app.models.ModelManager
 import com.localcore.app.models.ModelRole
 import com.localcore.app.security.AccessControlManager
 import com.localcore.app.security.AccessVerdict
+import com.localcore.app.security.UsageAuditManager
+import com.localcore.app.security.UsageEvent
 import com.localcore.sdk.Capability
 import com.localcore.sdk.FeatureStatus
 import com.localcore.sdk.LocalCoreContract
@@ -54,6 +56,7 @@ class LocalCoreEngineService : Service() {
     private class LiveSpeechSession(
         val id: String,
         val callback: ITranscriptionCallback,
+        val caller: UsageAuditManager.CallerIdentity,
         val startedAtMs: Long = System.currentTimeMillis(),
     ) {
         val pcmBuffer = ArrayList<Float>(16_000 * 30)
@@ -192,11 +195,14 @@ class LocalCoreEngineService : Service() {
 
         override fun generateStream(requestJson: String, callback: ITokenStreamCallback): String {
             val requestId = UUID.randomUUID().toString()
+            val callingUid = Binder.getCallingUid()
             val verdict = checkAccess(Capability.TEXT)
             if (!isAllowed(verdict)) {
                 runCatching { callback.onError(requestId, FeatureStatus.UNAUTHORIZED.code, verdictErrorMessage(verdict)) }
                 return requestId
             }
+            val caller = UsageAuditManager.resolveCaller(applicationContext, callingUid, verdict)
+            val taskName = runCatching { JSONObject(requestJson).optString("task", "prompt") }.getOrDefault("prompt")
 
             llmExecutor.execute {
                 try {
@@ -252,6 +258,19 @@ class LocalCoreEngineService : Service() {
                     )
                     val mObj = runCatching { JSONObject(metricsJson) }.getOrNull()
                     if (mObj?.optBoolean("ok", false) == true) {
+                        UsageAuditManager.recordEvent(
+                            applicationContext,
+                            UsageEvent(
+                                timestampMs = System.currentTimeMillis(),
+                                packageName = caller.packageName,
+                                appLabel = caller.appLabel,
+                                trustTier = caller.trustTier,
+                                capability = Capability.TEXT,
+                                task = taskName,
+                                computeMs = mObj.optLong("totalMs", 0L),
+                                tokensGenerated = mObj.optInt("generatedTokens", 0),
+                            ),
+                        )
                         callback.onCompleted(requestId, full.toString(), metricsJson)
                     } else {
                         callback.onError(requestId, -11, mObj?.optString("error") ?: "Generation failed")
@@ -271,12 +290,14 @@ class LocalCoreEngineService : Service() {
             callback: ITokenStreamCallback,
         ): String {
             val requestId = UUID.randomUUID().toString()
+            val callingUid = Binder.getCallingUid()
             val verdict = checkAccess(Capability.VISION)
             if (!isAllowed(verdict)) {
                 runCatching { imageFd.close() }
                 runCatching { callback.onError(requestId, FeatureStatus.UNAUTHORIZED.code, verdictErrorMessage(verdict)) }
                 return requestId
             }
+            val caller = UsageAuditManager.resolveCaller(applicationContext, callingUid, verdict)
 
             // Copy PFD to ephemeral cache file synchronously before returning (Binder caller may close original PFD)
             val tmpImage = File(cacheDir, "img_$requestId.bin")
@@ -351,6 +372,19 @@ class LocalCoreEngineService : Service() {
                     )
                     val mObj = runCatching { JSONObject(metricsJson) }.getOrNull()
                     if (mObj?.optBoolean("ok", false) == true) {
+                        UsageAuditManager.recordEvent(
+                            applicationContext,
+                            UsageEvent(
+                                timestampMs = System.currentTimeMillis(),
+                                packageName = caller.packageName,
+                                appLabel = caller.appLabel,
+                                trustTier = caller.trustTier,
+                                capability = Capability.VISION,
+                                task = "describe_image",
+                                computeMs = mObj.optLong("totalMs", 0L),
+                                tokensGenerated = mObj.optInt("generatedTokens", 0),
+                            ),
+                        )
                         callback.onCompleted(requestId, full.toString(), metricsJson)
                     } else {
                         callback.onError(requestId, -22, mObj?.optString("error") ?: "Vision inference failed")
@@ -367,6 +401,7 @@ class LocalCoreEngineService : Service() {
         }
 
         override fun embedTexts(texts: Array<String>): Bundle {
+            val callingUid = Binder.getCallingUid()
             val verdict = checkAccess(Capability.EMBEDDINGS)
             if (!isAllowed(verdict)) {
                 return Bundle().apply {
@@ -374,6 +409,7 @@ class LocalCoreEngineService : Service() {
                     putString("error", verdictErrorMessage(verdict))
                 }
             }
+            val caller = UsageAuditManager.resolveCaller(applicationContext, callingUid, verdict)
             val startMs = System.currentTimeMillis()
             val future = embedExecutor.submit<Bundle> {
                 try {
@@ -402,13 +438,27 @@ class LocalCoreEngineService : Service() {
                             }
                         vec.copyInto(flat, destinationOffset = i * dims, startIndex = 0, endIndex = minOf(dims, vec.size))
                     }
+                    val elapsedMs = System.currentTimeMillis() - startMs
+                    UsageAuditManager.recordEvent(
+                        applicationContext,
+                        UsageEvent(
+                            timestampMs = System.currentTimeMillis(),
+                            packageName = caller.packageName,
+                            appLabel = caller.appLabel,
+                            trustTier = caller.trustTier,
+                            capability = Capability.EMBEDDINGS,
+                            task = "embed",
+                            computeMs = elapsedMs,
+                            itemCount = texts.size,
+                        ),
+                    )
                     touchActivity()
                     Bundle().apply {
                         putBoolean("ok", true)
                         putInt("dims", dims)
                         putInt("count", texts.size)
                         putFloatArray("values", flat)
-                        putLong("durationMs", System.currentTimeMillis() - startMs)
+                        putLong("durationMs", elapsedMs)
                     }
                 } catch (t: Throwable) {
                     Bundle().apply {
@@ -431,12 +481,14 @@ class LocalCoreEngineService : Service() {
             callback: ITranscriptionCallback,
         ): String {
             val requestId = UUID.randomUUID().toString()
+            val callingUid = Binder.getCallingUid()
             val verdict = checkAccess(Capability.SPEECH)
             if (!isAllowed(verdict)) {
                 runCatching { audioFd.close() }
                 runCatching { callback.onError(requestId, FeatureStatus.UNAUTHORIZED.code, verdictErrorMessage(verdict)) }
                 return requestId
             }
+            val caller = UsageAuditManager.resolveCaller(applicationContext, callingUid, verdict)
 
             val tmpAudio = File(cacheDir, "aud_$requestId.bin")
             val copyErr = runCatching {
@@ -486,8 +538,22 @@ class LocalCoreEngineService : Service() {
 
                     val fullText = segments.joinToString(" ") { it.text }.trim()
                     val segJson = JSONArray().apply { segments.forEach { put(it.toJson()) } }.toString()
+                    val computeMs = System.currentTimeMillis() - t0
+                    UsageAuditManager.recordEvent(
+                        applicationContext,
+                        UsageEvent(
+                            timestampMs = System.currentTimeMillis(),
+                            packageName = caller.packageName,
+                            appLabel = caller.appLabel,
+                            trustTier = caller.trustTier,
+                            capability = Capability.SPEECH,
+                            task = "transcribe_file",
+                            computeMs = computeMs,
+                            audioMs = audioDurationMs,
+                        ),
+                    )
                     val metricsJson = JSONObject()
-                        .put("durationMs", System.currentTimeMillis() - t0)
+                        .put("durationMs", computeMs)
                         .put("audioDurationMs", audioDurationMs)
                         .toString()
                     callback.onCompleted(requestId, fullText, segJson, metricsJson)
@@ -504,12 +570,14 @@ class LocalCoreEngineService : Service() {
 
         override fun startLiveTranscription(optionsJson: String, callback: ITranscriptionCallback): String {
             val sessionId = UUID.randomUUID().toString()
+            val callingUid = Binder.getCallingUid()
             val verdict = checkAccess(Capability.SPEECH)
             if (!isAllowed(verdict)) {
                 runCatching { callback.onError(sessionId, FeatureStatus.UNAUTHORIZED.code, verdictErrorMessage(verdict)) }
                 return sessionId
             }
-            val session = LiveSpeechSession(sessionId, callback)
+            val caller = UsageAuditManager.resolveCaller(applicationContext, callingUid, verdict)
+            val session = LiveSpeechSession(sessionId, callback, caller)
             liveSessions[sessionId] = session
             speechExecutor.execute {
                 try {
@@ -574,8 +642,22 @@ class LocalCoreEngineService : Service() {
                     }
                     val fullText = segments.joinToString(" ") { it.text }.trim()
                     val segJson = JSONArray().apply { segments.forEach { put(it.toJson()) } }.toString()
+                    val computeMs = System.currentTimeMillis() - t0
+                    UsageAuditManager.recordEvent(
+                        applicationContext,
+                        UsageEvent(
+                            timestampMs = System.currentTimeMillis(),
+                            packageName = session.caller.packageName,
+                            appLabel = session.caller.appLabel,
+                            trustTier = session.caller.trustTier,
+                            capability = Capability.SPEECH,
+                            task = "live_transcribe",
+                            computeMs = computeMs,
+                            audioMs = audioDurationMs,
+                        ),
+                    )
                     val metricsJson = JSONObject()
-                        .put("durationMs", System.currentTimeMillis() - t0)
+                        .put("durationMs", computeMs)
                         .put("audioDurationMs", audioDurationMs)
                         .toString()
                     runCatching { session.callback.onCompleted(sessionId, fullText, segJson, metricsJson) }

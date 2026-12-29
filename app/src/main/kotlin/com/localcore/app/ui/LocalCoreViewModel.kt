@@ -17,6 +17,8 @@ import com.localcore.app.models.ModelManager
 import com.localcore.app.models.ModelRole
 import com.localcore.app.security.AccessControlManager
 import com.localcore.app.security.ClientAppPolicy
+import com.localcore.app.security.UsageAuditManager
+import com.localcore.app.security.UsageAuditSnapshot
 import com.localcore.sdk.Capability
 import com.localcore.sdk.ChatMessage
 import com.localcore.sdk.GenerationMetrics
@@ -82,6 +84,7 @@ data class LocalCoreUiState(
     val telemetry: EngineTelemetry = EngineTelemetry(),
     val selfCertFingerprint: String = "",
     val clientPolicies: List<ClientAppPolicy> = emptyList(),
+    val usageAudit: UsageAuditSnapshot = UsageAuditSnapshot(),
     // Playground state
     val playgroundMode: PlaygroundMode = PlaygroundMode.CHAT,
     val isRunningInference: Boolean = false,
@@ -116,6 +119,7 @@ class LocalCoreViewModel(application: Application) : AndroidViewModel(applicatio
         val reg = ModelManager.loadRegistry(ctx)
         val settings = ModelManager.loadSettings(ctx)
         val policies = AccessControlManager.listPolicies(ctx)
+        val audit = UsageAuditManager.loadSnapshot(ctx)
         val certHex = AccessControlManager.getSelfCertSha256(ctx).orEmpty()
         _state.update {
             it.copy(
@@ -124,6 +128,7 @@ class LocalCoreViewModel(application: Application) : AndroidViewModel(applicatio
                 totalDiskBytes = reg.totalDiskBytes,
                 settings = settings,
                 clientPolicies = policies,
+                usageAudit = audit,
                 selfCertFingerprint = if (certHex.isNotEmpty()) AccessControlManager.formatFingerprint(certHex) else "Unavailable",
             )
         }
@@ -247,6 +252,11 @@ class LocalCoreViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun removeClientApp(packageName: String) {
         AccessControlManager.removeApp(getApplication(), packageName)
+        refreshAll()
+    }
+
+    fun clearUsageAudit() {
+        UsageAuditManager.clear(getApplication())
         refreshAll()
     }
 

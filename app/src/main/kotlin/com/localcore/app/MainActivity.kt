@@ -98,7 +98,9 @@ import com.localcore.app.models.CatalogModel
 import com.localcore.app.models.InstalledModel
 import com.localcore.app.models.ModelManager
 import com.localcore.app.models.ModelRole
+import com.localcore.app.security.AppUsageSummary
 import com.localcore.app.security.ClientAppPolicy
+import com.localcore.app.security.UsageEvent
 import com.localcore.app.ui.DownloadProgress
 import com.localcore.app.ui.LocalCoreUiState
 import com.localcore.app.ui.LocalCoreViewModel
@@ -975,17 +977,64 @@ private fun AppsTab(state: LocalCoreUiState, vm: LocalCoreViewModel) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "THIRD-PARTY CERT-PINNED APPS (${state.clientPolicies.size})",
+                    "USAGE AUDIT (METADATA ONLY • NO CONTENT LOGGED)",
                     color = AccentCyan,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.2.sp,
+                    letterSpacing = 1.1.sp,
                     modifier = Modifier.weight(1f),
                 )
+                if (state.usageAudit.recentEvents.isNotEmpty()) {
+                    OutlinedButton(
+                        onClick = { vm.clearUsageAudit() },
+                        border = BorderStroke(1.dp, CardBorder),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Text("Clear", color = TextMuted, fontSize = 11.sp)
+                    }
+                }
                 IconButton(onClick = { vm.refreshAll() }) {
                     Icon(Icons.Outlined.Refresh, contentDescription = "Refresh", tint = TextMuted)
                 }
             }
+        }
+
+        if (state.usageAudit.appSummaries.isEmpty()) {
+            item {
+                SectionCard {
+                    Text(
+                        "No AI calls recorded yet. Whenever LocalRecorder, Playground, or any authorized app uses LocalCore, per-app request counts, tokens, and audio duration appear here (prompts & audio are never stored).",
+                        color = TextMuted,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                    )
+                }
+            }
+        } else {
+            items(state.usageAudit.appSummaries, key = { "sum_${it.packageName}" }) { sum ->
+                UsageSummaryCard(sum)
+            }
+            item {
+                SectionCard {
+                    Text("RECENT ACTIVITY (${state.usageAudit.recentEvents.size})", color = AccentCyan, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.1.sp)
+                    Spacer(Modifier.height(6.dp))
+                    state.usageAudit.recentEvents.take(12).forEachIndexed { idx, ev ->
+                        if (idx > 0) HorizontalDivider(color = CardBorder, modifier = Modifier.padding(vertical = 5.dp))
+                        UsageEventRow(ev)
+                    }
+                }
+            }
+        }
+
+        item {
+            Text(
+                "THIRD-PARTY CERT-PINNED APPS (${state.clientPolicies.size})",
+                color = AccentCyan,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.2.sp,
+                modifier = Modifier.padding(top = 6.dp),
+            )
         }
 
         if (state.clientPolicies.isEmpty()) {
@@ -1009,6 +1058,70 @@ private fun AppsTab(state: LocalCoreUiState, vm: LocalCoreViewModel) {
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun UsageSummaryCard(sum: AppUsageSummary) {
+    SectionCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(sum.appLabel, color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Text(sum.packageName, color = TextMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+            }
+            BadgePill(
+                label = sum.trustTier,
+                color = when (sum.trustTier) {
+                    "SUITE" -> AccentEmerald
+                    "CERT_PINNED" -> AccentCyan
+                    else -> AccentAmber
+                },
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        val breakdown = buildList {
+            if (sum.textRequests > 0) add("Text: ${sum.textRequests}")
+            if (sum.speechRequests > 0) add("Speech: ${sum.speechRequests}")
+            if (sum.visionRequests > 0) add("Vision: ${sum.visionRequests}")
+            if (sum.embedRequests > 0) add("Embed: ${sum.embedRequests}")
+        }.joinToString(" • ")
+        Text(
+            "${sum.totalRequests} calls ($breakdown)",
+            color = TextPrimary,
+            fontSize = 12.sp,
+        )
+        Text(
+            buildString {
+                if (sum.totalTokens > 0) append("${sum.totalTokens} tok • ")
+                if (sum.totalAudioMs > 0) append("${"%.1f".format(sum.totalAudioMs / 1000.0)}s audio • ")
+                append("${"%.1f".format(sum.totalComputeMs / 1000.0)}s compute")
+            },
+            color = TextMuted,
+            fontSize = 11.sp,
+            fontFamily = FontFamily.Monospace,
+        )
+    }
+}
+
+@Composable
+private fun UsageEventRow(ev: UsageEvent) {
+    val timeStr = remember(ev.timestampMs) {
+        java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date(ev.timestampMs))
+    }
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(
+            "$timeStr • ${ev.appLabel} (${ev.task})",
+            color = TextPrimary,
+            fontSize = 11.sp,
+            modifier = Modifier.weight(1f),
+        )
+        val detail = when {
+            ev.tokensGenerated > 0 -> "${ev.tokensGenerated} tok / ${ev.computeMs}ms"
+            ev.audioMs > 0 -> "${"%.1f".format(ev.audioMs / 1000.0)}s / ${ev.computeMs}ms"
+            ev.itemCount > 0 -> "${ev.itemCount} items / ${ev.computeMs}ms"
+            else -> "${ev.computeMs}ms"
+        }
+        Text(detail, color = AccentCyan, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
     }
 }
 
