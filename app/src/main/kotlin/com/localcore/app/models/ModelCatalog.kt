@@ -8,11 +8,11 @@ enum class ModelRole(
     val shortLabel: String,
     val functionSummary: String,
 ) {
-    LLM("llm", "Text & Reasoning (LLM)", "Text / LLM", "Chat, Summarize, Rewrite, Proofread, Translate"),
-    ASR("asr", "Speech-to-Text (ASR)", "Speech", "Recorder, Voice Notes, Live Microphone"),
-    VAD("vad", "Voice Activity (VAD)", "VAD", "Timestamps & Silence Splitting for Speech"),
-    VISION_MMPROJ("vision_mmproj", "Vision Projector (mmproj)", "Vision", "Offline Image Description & Camera OCR"),
-    EMBEDDINGS("embeddings", "Embeddings (RAG)", "Embeddings", "Notebook & Journal Semantic Search");
+    LLM("llm", "Text & Writing", "Text", "Chat, summarize, rewrite, and translate"),
+    ASR("asr", "Speech", "Speech", "Live transcription and voice recordings"),
+    VAD("vad", "Speech Detection", "Voice Detection", "Timestamps and silence detection for audio"),
+    VISION_MMPROJ("vision_mmproj", "Vision", "Vision", "Image description and photo text"),
+    EMBEDDINGS("embeddings", "Semantic Search", "Search", "Private search for notes and documents");
 
     companion object {
         fun fromWire(value: String): ModelRole? = entries.firstOrNull { it.wireName == value }
@@ -36,6 +36,9 @@ data class CatalogModel(
     val sha256: String,
     val fileName: String,
     val description: String,
+    val displayTitle: String = name,
+    val tierLabel: String = "",
+    val userDescription: String = description,
     val recommended: Boolean = false,
     val isTarBz2: Boolean = false,
     val asrFormat: AsrFormat = AsrFormat.NONE,
@@ -121,6 +124,9 @@ object ModelCatalog {
             sha256 = "257b9e470a88e287aa72968726701142264f0092fd5af74f256e9c1ce522a06a",
             fileName = "gemma-3n-E2B-it-Q4_0.gguf",
             description = "Gemini Nano's open sibling (~2B active MatFormer params). Q4_0 unlocks ARM KleidiAI SME/I8MM weight repacking for top decode speed.",
+            displayTitle = "Gemma 3n",
+            tierLabel = "Fast",
+            userDescription = "Fast everyday model for summaries, rewrites, and quick answers.",
             recommended = true,
         ),
         CatalogModel(
@@ -132,6 +138,9 @@ object ModelCatalog {
             sha256 = "824eac1a66f41074afa1e4dc8834216505c32175878b44a929c50c1baf05720e",
             fileName = "google_gemma-3-4b-it-Q4_0.gguf",
             description = "Faster KleidiAI-repacked Q4_0 build of Gemma 3 4B (~2.37 GB). Compatible with the Gemma 3 4B Vision projector.",
+            displayTitle = "Gemma 3 (4B)",
+            tierLabel = "Balanced",
+            userDescription = "Strong writing and reasoning. Works with the Gemma 3 Vision add-on.",
             recommended = true,
         ),
         CatalogModel(
@@ -143,6 +152,9 @@ object ModelCatalog {
             sha256 = "882e8d2db44dc554fb0ea5077cb7e4bc49e7342a1f0da57901c0802ea21a0863",
             fileName = "gemma-3-4b-it-Q4_K_M.gguf",
             description = "Slightly higher precision Q4_K_M (~2.49 GB), also KleidiAI-accelerated. Pairs with Gemma 3 Vision projector.",
+            displayTitle = "Gemma 3 (4B High Precision)",
+            tierLabel = "Best quality",
+            userDescription = "Higher-precision Gemma 3 for richer responses and vision tasks.",
         ),
         CatalogModel(
             id = "gemma-3-4b-mmproj",
@@ -153,6 +165,9 @@ object ModelCatalog {
             sha256 = "8c0fb064b019a6972856aaae2c7e4792858af3ca4561be2dbf649123ba6c40cb",
             fileName = "gemma-3-4b-mmproj-f16.gguf",
             description = "Adds offline image description & OCR to Gemma 3 4B (~851 MB).",
+            displayTitle = "Gemma 3 Vision",
+            tierLabel = "Recommended",
+            userDescription = "Adds image understanding and text reading to Gemma 3 (4B).",
             recommended = true,
             pairedLlmId = "gemma-3-4b",
         ),
@@ -165,6 +180,9 @@ object ModelCatalog {
             sha256 = "c876f159707a4e4f70e045106c69db15bfc935a4981706fd4f65c6e7ea1e81c5",
             fileName = "Qwen3-1.7B-Q4_0.gguf",
             description = "Ultra-snappy KleidiAI Q4_0 (~1.06 GB) for high decode tok/s on daily tasks.",
+            displayTitle = "Qwen 3 Compact",
+            tierLabel = "Fast",
+            userDescription = "Lightweight and very responsive for quick summaries and edits.",
             recommended = true,
         ),
         CatalogModel(
@@ -176,6 +194,9 @@ object ModelCatalog {
             sha256 = "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5",
             fileName = "Qwen3-4B-Q4_K_M.gguf",
             description = "Strong multilingual reasoning, translation, and structured JSON output (~2.5 GB).",
+            displayTitle = "Qwen 3 (4B)",
+            tierLabel = "Best quality",
+            userDescription = "Strong multilingual translation, reasoning, and structured output.",
         ),
         CatalogModel(
             id = "qwen3-1.7b-q4",
@@ -186,6 +207,9 @@ object ModelCatalog {
             sha256 = "b139949c5bd74937ad8ed8c8cf3d9ffb1e99c866c823204dc42c0d91fa181897",
             fileName = "Qwen3-1.7B-Q4_K_M.gguf",
             description = "Fast, low-RAM daily driver (~1.1 GB) for snappy summarization and translation.",
+            displayTitle = "Qwen 3 Compact (High Precision)",
+            tierLabel = "Balanced",
+            userDescription = "Compact everyday model with slightly higher precision.",
         ),
         CatalogModel(
             id = "gemma-3-1b-q4",
@@ -196,6 +220,9 @@ object ModelCatalog {
             sha256 = "8ccc5cd1f1b3602548715ae25a66ed73fd5dc68a210412eea643eb20eb75a135",
             fileName = "gemma-3-1b-it-Q4_K_M.gguf",
             description = "Ultra-lightweight (~806 MB) for quick setup and low-latency text tasks.",
+            displayTitle = "Gemma 3 Mini",
+            tierLabel = "Lightweight",
+            userDescription = "Smallest text model for fast setup and minimal memory use.",
         ),
         CatalogModel(
             id = "bge-small-en-q8",
@@ -206,6 +233,9 @@ object ModelCatalog {
             sha256 = "f046db1dc724cf4f6f0a0c5917e922823b73eb1d27b8f9a9c2797f7866974804",
             fileName = "bge-small-en-v1.5-q8_0.gguf",
             description = "Fast 384-dim semantic embeddings (~37 MB) for Notebook RAG & Journal search.",
+            displayTitle = "BGE English Search",
+            tierLabel = "Fast",
+            userDescription = "Powers fast semantic search across notes, journals, and documents.",
             recommended = true,
         ),
         CatalogModel(
@@ -217,6 +247,9 @@ object ModelCatalog {
             sha256 = "9ec31b342d8fa3240c3b81b8f82e1cf7e3ac467c93ca5a999b741d5887164f8d",
             fileName = "sherpa-onnx-moonshine-tiny-en-quantized-2026-02-27.tar.bz2",
             description = "Ultra-fast ~30 MB English speech-to-text for live Recorder & Voice Journal.",
+            displayTitle = "Moonshine English",
+            tierLabel = "Fast",
+            userDescription = "Very fast, lightweight English transcription for live recording.",
             recommended = true,
             isTarBz2 = true,
             asrFormat = AsrFormat.MOONSHINE,
@@ -230,6 +263,9 @@ object ModelCatalog {
             sha256 = "32138e576b4f074155bb3c51f3a7c242c741948b5fce2c6e670cfbf43ccd4775",
             fileName = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2",
             description = "High-accuracy English ASR (~482 MB) with automatic punctuation & capitalization.",
+            displayTitle = "Parakeet English",
+            tierLabel = "Best quality",
+            userDescription = "High-accuracy English transcription with punctuation and capitalization.",
             isTarBz2 = true,
             asrFormat = AsrFormat.PARAKEET_TDT,
         ),
@@ -242,6 +278,9 @@ object ModelCatalog {
             sha256 = "7305f7905bfcf77fa0b39388a313f3da35c68d971661a65475b56fb2162c8e63",
             fileName = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09.tar.bz2",
             description = "Fast multilingual ASR (~166 MB: EN, ZH, JA, KO, YUE) with punctuation.",
+            displayTitle = "SenseVoice Multilingual",
+            tierLabel = "Multilingual",
+            userDescription = "Fast transcription supporting English, Chinese, Japanese, Korean, and Cantonese.",
             isTarBz2 = true,
             asrFormat = AsrFormat.SENSE_VOICE,
         ),
@@ -254,9 +293,15 @@ object ModelCatalog {
             sha256 = "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6",
             fileName = "silero_vad.onnx",
             description = "Lightweight Voice Activity Detector (644 KB) for timestamped speech segmentation.",
+            displayTitle = "Silero Voice Detection",
+            tierLabel = "Lightweight",
+            userDescription = "Adds accurate timestamps and silence splitting to voice transcripts.",
             recommended = true,
         ),
     )
 
     fun findById(id: String): CatalogModel? = entries.firstOrNull { it.id == id }
+
+    fun displayTitleFor(id: String, fallbackName: String): String =
+        findById(id)?.displayTitle ?: fallbackName
 }

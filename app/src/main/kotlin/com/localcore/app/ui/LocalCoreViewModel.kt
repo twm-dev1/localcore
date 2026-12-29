@@ -189,10 +189,10 @@ class LocalCoreViewModel(application: Application) : AndroidViewModel(applicatio
             }
             _state.update { it.copy(activeDownloads = it.activeDownloads - entry.id) }
             result.onSuccess {
-                _state.update { st -> st.copy(lastBannerMessage = "Installed & SHA-256 verified: ${entry.name}") }
+                _state.update { st -> st.copy(lastBannerMessage = "Installed ${entry.displayTitle}") }
                 refreshAll()
             }.onFailure { e ->
-                _state.update { st -> st.copy(lastBannerMessage = "Download failed (${entry.name}): ${e.message}") }
+                _state.update { st -> st.copy(lastBannerMessage = "Couldn't download ${entry.displayTitle}: ${e.message}") }
             }
         }
     }
@@ -228,9 +228,13 @@ class LocalCoreViewModel(application: Application) : AndroidViewModel(applicatio
     fun unloadAllModels() {
         viewModelScope.launch {
             runCatching { client.unloadModels() }
-            _state.update { it.copy(lastBannerMessage = "Unloaded resident models from :engine process") }
+            _state.update { it.copy(lastBannerMessage = "Memory freed") }
             refreshEngineTelemetry()
         }
+    }
+
+    fun clearBannerMessage() {
+        _state.update { it.copy(lastBannerMessage = "") }
     }
 
     fun updateSettings(transform: (EngineSettings) -> EngineSettings) {
