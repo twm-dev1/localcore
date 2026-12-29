@@ -19,6 +19,7 @@ object LlamaNative {
         nCtx: Int,
         nThreads: Int,
         quantizedKv: Boolean,
+        pinBigCores: Boolean,
     ): String
 
     @JvmStatic

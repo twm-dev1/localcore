@@ -864,6 +864,12 @@ private fun EngineTab(state: LocalCoreUiState, vm: LocalCoreViewModel) {
                 Spacer(Modifier.height(8.dp))
                 MetricRow("Service Status", if (state.telemetry.connected) "Bound (:engine alive)" else "Idle / Disconnected")
                 MetricRow("Compute Backend", state.telemetry.cpuBackend)
+                if (state.telemetry.kleidiaiStatus.isNotEmpty()) {
+                    MetricRow("KleidiAI Kernels", state.telemetry.kleidiaiStatus)
+                }
+                if (state.telemetry.pinnedCores.isNotEmpty()) {
+                    MetricRow("Pinned Cores", state.telemetry.pinnedCores)
+                }
                 MetricRow("Process Memory (RSS)", "${state.telemetry.rssMb} MB")
                 MetricRow("CPU Cores", "${state.telemetry.cores}")
                 MetricRow("ARMv9 ISA", state.telemetry.isa.joinToString(", ").ifEmpty { "Detecting…" })
@@ -904,6 +910,18 @@ private fun EngineTab(state: LocalCoreUiState, vm: LocalCoreViewModel) {
                             label = { Text("$ctx", fontSize = 12.sp) },
                         )
                     }
+                }
+
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Pin to Fastest Big Cores", color = TextPrimary, fontSize = 13.sp)
+                        Text("Locks worker threads to highest-MHz Prime + Performance cores (avoids efficiency core stalls)", color = TextMuted, fontSize = 11.sp)
+                    }
+                    Switch(
+                        checked = state.settings.pinBigCores,
+                        onCheckedChange = { on -> vm.updateSettings { it.copy(pinBigCores = on) } },
+                    )
                 }
 
                 Spacer(Modifier.height(10.dp))

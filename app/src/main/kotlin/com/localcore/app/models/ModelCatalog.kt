@@ -75,32 +75,57 @@ data class InstalledModel(
 }
 
 data class EngineSettings(
-    val threads: Int = 4,
+    val threads: Int = 5,
     val contextLength: Int = 4096,
     val quantizedKvCache: Boolean = true,
+    val pinBigCores: Boolean = true,
     val idleUnloadSeconds: Int = 120,
-    val backendPreference: String = "CPU_ARMV9", // Future-proofed for VULKAN_AUTO
+    val backendPreference: String = "CPU_KLEIDIAI_ARMV9",
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("threads", threads)
         .put("contextLength", contextLength)
         .put("quantizedKvCache", quantizedKvCache)
+        .put("pinBigCores", pinBigCores)
         .put("idleUnloadSeconds", idleUnloadSeconds)
         .put("backendPreference", backendPreference)
 
     companion object {
         fun fromJson(obj: JSONObject): EngineSettings = EngineSettings(
-            threads = obj.optInt("threads", 4).coerceIn(1, 8),
+            threads = obj.optInt("threads", 5).coerceIn(1, 8),
             contextLength = obj.optInt("contextLength", 4096).coerceIn(1024, 16384),
             quantizedKvCache = obj.optBoolean("quantizedKvCache", true),
+            pinBigCores = obj.optBoolean("pinBigCores", true),
             idleUnloadSeconds = obj.optInt("idleUnloadSeconds", 120).coerceIn(0, 3600),
-            backendPreference = obj.optString("backendPreference", "CPU_ARMV9"),
+            backendPreference = obj.optString("backendPreference", "CPU_KLEIDIAI_ARMV9"),
         )
     }
 }
 
 object ModelCatalog {
     val entries: List<CatalogModel> = listOf(
+        CatalogModel(
+            id = "gemma-3n-e2b-q4_0",
+            name = "Gemma 3n E2B Instruct (Q4_0 • KleidiAI)",
+            role = ModelRole.LLM,
+            sizeBytes = 2_965_687_648L,
+            url = "https://huggingface.co/unsloth/gemma-3n-E2B-it-GGUF/resolve/main/gemma-3n-E2B-it-Q4_0.gguf",
+            sha256 = "257b9e470a88e287aa72968726701142264f0092fd5af74f256e9c1ce522a06a",
+            fileName = "gemma-3n-E2B-it-Q4_0.gguf",
+            description = "Gemini Nano's open sibling (~2B active MatFormer params). Q4_0 unlocks ARM KleidiAI SME/I8MM weight repacking for top decode speed.",
+            recommended = true,
+        ),
+        CatalogModel(
+            id = "gemma-3-4b-q4_0",
+            name = "Gemma 3 4B Instruct (Q4_0 • KleidiAI)",
+            role = ModelRole.LLM,
+            sizeBytes = 2_369_929_632L,
+            url = "https://huggingface.co/bartowski/google_gemma-3-4b-it-GGUF/resolve/main/google_gemma-3-4b-it-Q4_0.gguf",
+            sha256 = "824eac1a66f41074afa1e4dc8834216505c32175878b44a929c50c1baf05720e",
+            fileName = "google_gemma-3-4b-it-Q4_0.gguf",
+            description = "Faster KleidiAI-repacked Q4_0 build of Gemma 3 4B (~2.37 GB). Compatible with the Gemma 3 4B Vision projector.",
+            recommended = true,
+        ),
         CatalogModel(
             id = "gemma-3-4b-q4",
             name = "Gemma 3 4B Instruct (Q4_K_M)",
@@ -109,8 +134,7 @@ object ModelCatalog {
             url = "https://huggingface.co/ggml-org/gemma-3-4b-it-GGUF/resolve/main/gemma-3-4b-it-Q4_K_M.gguf",
             sha256 = "882e8d2db44dc554fb0ea5077cb7e4bc49e7342a1f0da57901c0802ea21a0863",
             fileName = "gemma-3-4b-it-Q4_K_M.gguf",
-            description = "Gemini-Nano-class flagship (~2.5 GB). Strong summarization, rewriting, translation, and pairs with the Gemma 3 Vision projector.",
-            recommended = true,
+            description = "Slightly higher precision Q4_K_M (~2.49 GB), also KleidiAI-accelerated. Pairs with Gemma 3 Vision projector.",
         ),
         CatalogModel(
             id = "gemma-3-4b-mmproj",
@@ -122,7 +146,18 @@ object ModelCatalog {
             fileName = "gemma-3-4b-mmproj-f16.gguf",
             description = "Adds offline image description & OCR to Gemma 3 4B (~851 MB).",
             recommended = true,
-            pairedLlmId = "gemma-3-4b-q4",
+            pairedLlmId = "gemma-3-4b",
+        ),
+        CatalogModel(
+            id = "qwen3-1.7b-q4_0",
+            name = "Qwen3 1.7B Instruct (Q4_0 • KleidiAI)",
+            role = ModelRole.LLM,
+            sizeBytes = 1_056_782_912L,
+            url = "https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_0.gguf",
+            sha256 = "c876f159707a4e4f70e045106c69db15bfc935a4981706fd4f65c6e7ea1e81c5",
+            fileName = "Qwen3-1.7B-Q4_0.gguf",
+            description = "Ultra-snappy KleidiAI Q4_0 (~1.06 GB) for high decode tok/s on daily tasks.",
+            recommended = true,
         ),
         CatalogModel(
             id = "qwen3-4b-q4",

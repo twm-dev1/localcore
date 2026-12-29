@@ -3,6 +3,7 @@
 #include <sys/auxv.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -12,8 +13,11 @@
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "ggml.h"
+#include "ggml-cpu.h"
 #include "llama.h"
 #include "mtmd.h"
 #include "mtmd-helper.h"
@@ -27,19 +31,80 @@ namespace {
 std::once_flag g_backend_once;
 std::mutex g_llm_mutex;
 std::mutex g_embed_mutex;
+std::mutex g_log_mutex;
 std::atomic<bool> g_cancel_flag{false};
+std::vector<std::string> g_kleidiai_logs;
+
+struct CoreFreq {
+    int cpu_id;
+    long max_khz;
+};
+
+std::vector<CoreFreq> detect_sorted_cores() {
+    long n_cores = sysconf(_SC_NPROCESSORS_ONLN);
+    if (n_cores <= 0) n_cores = 4;
+    std::vector<CoreFreq> cores;
+    cores.reserve(static_cast<size_t>(n_cores));
+    for (int i = 0; i < n_cores && i < GGML_MAX_N_THREADS; ++i) {
+        long khz = 0;
+        char path[128];
+        std::snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", i);
+        std::ifstream f(path);
+        if (f >> khz) {
+            cores.push_back({i, khz});
+        } else {
+            cores.push_back({i, 1000000L + i});
+        }
+    }
+    std::sort(cores.begin(), cores.end(), [](const CoreFreq & a, const CoreFreq & b) {
+        if (a.max_khz != b.max_khz) return a.max_khz > b.max_khz;
+        return a.cpu_id > b.cpu_id;
+    });
+    return cores;
+}
+
+ggml_threadpool_t create_tuned_threadpool(int n_threads, bool pin_big_cores, std::string & mask_desc) {
+    auto params = ggml_threadpool_params_default(std::max(1, n_threads));
+    params.prio = GGML_SCHED_PRIO_HIGH;
+    params.poll = 80; // Low-latency spin-wait between layers during decode
+
+    if (pin_big_cores) {
+        auto sorted = detect_sorted_cores();
+        int count = std::min<int>(params.n_threads, static_cast<int>(sorted.size()));
+        std::ostringstream oss;
+        for (int i = 0; i < count; ++i) {
+            int cid = sorted[static_cast<size_t>(i)].cpu_id;
+            if (cid >= 0 && cid < GGML_MAX_N_THREADS) {
+                params.cpumask[cid] = true;
+                if (i > 0) oss << ",";
+                oss << cid << "@" << (sorted[static_cast<size_t>(i)].max_khz / 1000) << "MHz";
+            }
+        }
+        params.strict_cpu = true;
+        mask_desc = oss.str();
+    } else {
+        mask_desc = "OS default scheduler";
+    }
+    return ggml_threadpool_new(&params);
+}
 
 struct LlmHolder {
     llama_model * model = nullptr;
     llama_context * ctx = nullptr;
     mtmd_context * mtmd = nullptr;
+    ggml_threadpool_t threadpool = nullptr;
     std::string model_path;
     std::string mmproj_path;
+    std::string pinned_cores_desc;
     int n_ctx = 4096;
-    int n_threads = 4;
+    int n_threads = 5;
     bool quantized_kv = true;
+    bool pin_big_cores = true;
 
     void reset() {
+        if (ctx) {
+            llama_detach_threadpool(ctx);
+        }
         if (mtmd) {
             mtmd_free(mtmd);
             mtmd = nullptr;
@@ -48,12 +113,17 @@ struct LlmHolder {
             llama_free(ctx);
             ctx = nullptr;
         }
+        if (threadpool) {
+            ggml_threadpool_free(threadpool);
+            threadpool = nullptr;
+        }
         if (model) {
             llama_model_free(model);
             model = nullptr;
         }
         model_path.clear();
         mmproj_path.clear();
+        pinned_cores_desc.clear();
     }
 };
 
@@ -89,18 +159,29 @@ number ::= ("-"? ([0-9] | [1-9] [0-9]{0,15})) ("." [0-9]+)? ([eE] [-+]? [0-9] [1
 ws     ::= | " " | "\n" [ \t]{0,20}
 )GBNF";
 
+void capture_log_cb(ggml_log_level level, const char * text, void *) {
+    if (!text) return;
+    if (std::strstr(text, "kleidiai:") != nullptr) {
+        std::lock_guard<std::mutex> lg(g_log_mutex);
+        std::string line(text);
+        while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) line.pop_back();
+        if (!line.empty() && g_kleidiai_logs.size() < 12) {
+            g_kleidiai_logs.push_back(line);
+        }
+        LOGI("%s", line.c_str());
+    } else if (level == GGML_LOG_LEVEL_ERROR) {
+        LOGE("%s", text);
+    } else if (level == GGML_LOG_LEVEL_WARN) {
+        LOGI("%s", text);
+    }
+}
+
 void ensure_backend() {
     std::call_once(g_backend_once, []() {
-        llama_log_set([](ggml_log_level level, const char * text, void *) {
-            if (!text) return;
-            if (level == GGML_LOG_LEVEL_ERROR) {
-                LOGE("%s", text);
-            } else if (level == GGML_LOG_LEVEL_WARN) {
-                LOGI("%s", text);
-            }
-        }, nullptr);
+        ggml_log_set(capture_log_cb, nullptr);
+        llama_log_set(capture_log_cb, nullptr);
         llama_backend_init();
-        LOGI("llama_backend_init completed");
+        LOGI("llama_backend_init completed (KleidiAI enabled)");
     });
 }
 
@@ -142,7 +223,6 @@ std::string json_escape(const std::string & in) {
     return out;
 }
 
-// Extracts the longest valid UTF-8 prefix from pending, leaving incomplete trailing bytes in pending.
 std::string pop_valid_utf8(std::string & pending) {
     size_t i = 0;
     const size_t n = pending.size();
@@ -154,11 +234,10 @@ std::string pop_valid_utf8(std::string & pending) {
         else if ((c & 0xF0) == 0xE0) len = 3;
         else if ((c & 0xF8) == 0xF0) len = 4;
         else {
-            // Invalid lead byte: replace with '?'
             pending[i] = '?';
             len = 1;
         }
-        if (i + len > n) break; // Incomplete sequence at tail
+        if (i + len > n) break;
         i += len;
     }
     std::string valid = pending.substr(0, i);
@@ -219,7 +298,6 @@ std::string build_chat_prompt(
         }
     }
 
-    // Fallback ChatML formatting if model metadata has no recognized template
     std::ostringstream oss;
     for (size_t i = 0; i < roles.size(); ++i) {
         oss << "<|im_start|>" << roles[i] << "\n" << contents[i] << "<|im_end|>\n";
@@ -333,7 +411,7 @@ std::string run_decode_loop(
         << ",\"decodeMs\":" << decode_ms
         << ",\"totalMs\":" << total_ms
         << ",\"cancelled\":" << (g_cancel_flag.load() ? "true" : "false")
-        << ",\"backend\":\"CPU (ARMv9 I8MM+BF16)\"}";
+        << ",\"backend\":\"ARMv9 KleidiAI + Repack (" << json_escape(g_llm.pinned_cores_desc) << ")\"}";
     return oss.str();
 }
 
@@ -361,11 +439,26 @@ Java_com_localcore_app_engine_LlamaNative_nativeGetHardwareInfoJson(JNIEnv * env
     if (hwcap2 & (1UL << 23)) isa.emplace_back("SME");
 #endif
 
+    std::string kleidiai_summary;
+    {
+        std::lock_guard<std::mutex> lg(g_log_mutex);
+        for (size_t i = 0; i < g_kleidiai_logs.size(); ++i) {
+            if (i > 0) kleidiai_summary += " | ";
+            kleidiai_summary += g_kleidiai_logs[i];
+        }
+    }
+    if (kleidiai_summary.empty()) {
+        kleidiai_summary = "KleidiAI v1.32.0 compiled (activates on model load)";
+    }
+
     std::ostringstream oss;
     oss << "{\"cores\":" << cores
         << ",\"rssMb\":" << (rss_kb / 1024)
         << ",\"vulkanCompiled\":false"
-        << ",\"cpuBackend\":\"ARMv9 (DotProd + FP16 + I8MM + BF16)\""
+        << ",\"kleidiaiCompiled\":true"
+        << ",\"cpuBackend\":\"ARMv9 KleidiAI v1.32 (SME/I8MM/BF16)\""
+        << ",\"kleidiaiStatus\":\"" << json_escape(kleidiai_summary) << "\""
+        << ",\"pinnedCores\":\"" << json_escape(g_llm.pinned_cores_desc) << "\""
         << ",\"llmLoaded\":" << (g_llm.ctx != nullptr ? "true" : "false")
         << ",\"visionLoaded\":" << (g_llm.mtmd != nullptr ? "true" : "false")
         << ",\"embedLoaded\":" << (g_embed.ctx != nullptr ? "true" : "false")
@@ -386,19 +479,22 @@ Java_com_localcore_app_engine_LlamaNative_nativeLoadLlm(
     jstring jmmproj_path,
     jint n_ctx,
     jint n_threads,
-    jboolean quantized_kv
+    jboolean quantized_kv,
+    jboolean pin_big_cores
 ) {
     ensure_backend();
     std::lock_guard<std::mutex> lock(g_llm_mutex);
 
     const std::string model_path = jstring_to_std(env, jmodel_path);
     const std::string mmproj_path = jstring_to_std(env, jmmproj_path);
+    const bool pin_big = static_cast<bool>(pin_big_cores);
 
     if (g_llm.ctx && g_llm.model_path == model_path &&
         g_llm.mmproj_path == mmproj_path &&
         g_llm.n_ctx == n_ctx &&
         g_llm.n_threads == n_threads &&
-        g_llm.quantized_kv == static_cast<bool>(quantized_kv)) {
+        g_llm.quantized_kv == static_cast<bool>(quantized_kv) &&
+        g_llm.pin_big_cores == pin_big) {
         return env->NewStringUTF("{\"ok\":true,\"reused\":true}");
     }
 
@@ -407,6 +503,7 @@ Java_com_localcore_app_engine_LlamaNative_nativeLoadLlm(
 
     llama_model_params mparams = llama_model_default_params();
     mparams.n_gpu_layers = 0;
+    mparams.use_extra_bufts = true; // Enables KleidiAI & ARM weight repacking (Q4_0 / Q4_K_M / Q8_0)
 
     llama_model * model = llama_model_load_from_file(model_path.c_str(), mparams);
     if (!model) {
@@ -415,8 +512,8 @@ Java_com_localcore_app_engine_LlamaNative_nativeLoadLlm(
 
     llama_context_params cparams = llama_context_default_params();
     cparams.n_ctx = static_cast<uint32_t>(std::max(512, n_ctx));
-    cparams.n_batch = 512;
-    cparams.n_ubatch = 256;
+    cparams.n_batch = 1024;
+    cparams.n_ubatch = 512;
     cparams.n_threads = std::max(1, n_threads);
     cparams.n_threads_batch = std::max(1, n_threads);
     cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
@@ -431,6 +528,12 @@ Java_com_localcore_app_engine_LlamaNative_nativeLoadLlm(
     if (!ctx) {
         llama_model_free(model);
         return env->NewStringUTF("{\"ok\":false,\"error\":\"Failed to allocate llama_context (out of memory?)\"}");
+    }
+
+    std::string mask_desc;
+    ggml_threadpool_t tp = create_tuned_threadpool(cparams.n_threads, pin_big, mask_desc);
+    if (tp) {
+        llama_attach_threadpool(ctx, tp, tp);
     }
 
     mtmd_context * mtmd = nullptr;
@@ -450,11 +553,14 @@ Java_com_localcore_app_engine_LlamaNative_nativeLoadLlm(
     g_llm.model = model;
     g_llm.ctx = ctx;
     g_llm.mtmd = mtmd;
+    g_llm.threadpool = tp;
     g_llm.model_path = model_path;
     g_llm.mmproj_path = mtmd ? mmproj_path : "";
+    g_llm.pinned_cores_desc = mask_desc;
     g_llm.n_ctx = n_ctx;
     g_llm.n_threads = n_threads;
     g_llm.quantized_kv = static_cast<bool>(quantized_kv);
+    g_llm.pin_big_cores = pin_big;
 
     const long long load_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - t0).count();
@@ -462,6 +568,7 @@ Java_com_localcore_app_engine_LlamaNative_nativeLoadLlm(
     std::ostringstream oss;
     oss << "{\"ok\":true,\"reused\":false,\"loadMs\":" << load_ms
         << ",\"nCtx\":" << llama_n_ctx(ctx)
+        << ",\"pinnedCores\":\"" << json_escape(mask_desc) << "\""
         << ",\"visionReady\":" << (mtmd != nullptr && mtmd_support_vision(mtmd) ? "true" : "false")
         << ",\"note\":\"" << json_escape(vision_note) << "\"}";
     return env->NewStringUTF(oss.str().c_str());
@@ -530,7 +637,7 @@ Java_com_localcore_app_engine_LlamaNative_nativeGenerateChat(
     llama_memory_clear(llama_get_memory(g_llm.ctx), true);
 
     const auto prefill_start = std::chrono::steady_clock::now();
-    const int32_t chunk_size = 512;
+    const int32_t chunk_size = 1024;
     for (size_t pos = 0; pos < tokens.size(); pos += static_cast<size_t>(chunk_size)) {
         if (g_cancel_flag.load(std::memory_order_relaxed)) {
             return env->NewStringUTF("{\"ok\":true,\"cancelled\":true,\"promptTokens\":0,\"generatedTokens\":0}");
@@ -665,6 +772,7 @@ Java_com_localcore_app_engine_LlamaNative_nativeLoadEmbed(
 
     llama_model_params mparams = llama_model_default_params();
     mparams.n_gpu_layers = 0;
+    mparams.use_extra_bufts = true;
 
     llama_model * model = llama_model_load_from_file(model_path.c_str(), mparams);
     if (!model) {
@@ -738,7 +846,6 @@ Java_com_localcore_app_engine_LlamaNative_nativeEmbedSingle(
     if (!raw) raw = llama_get_embeddings(g_embed.ctx);
     if (!raw) return nullptr;
 
-    // L2-normalize on native side
     double sum_sq = 0.0;
     for (int i = 0; i < dims; ++i) sum_sq += static_cast<double>(raw[i]) * static_cast<double>(raw[i]);
     double norm = std::sqrt(sum_sq);

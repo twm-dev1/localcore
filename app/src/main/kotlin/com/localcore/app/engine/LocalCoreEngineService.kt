@@ -174,7 +174,7 @@ class LocalCoreEngineService : Service() {
                     }
                     val settings = ModelManager.loadSettings(applicationContext)
                     val mmprojPath = reg.activeModel(ModelRole.VISION_MMPROJ)
-                        ?.takeIf { it.pairedLlmId == null || it.pairedLlmId == llm.id }
+                        ?.takeIf { it.pairedLlmId == null || llm.id.startsWith(it.pairedLlmId) }
                         ?.localPath.orEmpty()
 
                     val loadRes = JSONObject(
@@ -184,6 +184,7 @@ class LocalCoreEngineService : Service() {
                             nCtx = settings.contextLength,
                             nThreads = settings.threads,
                             quantizedKv = settings.quantizedKvCache,
+                            pinBigCores = settings.pinBigCores,
                         ),
                     )
                     if (!loadRes.optBoolean("ok", false)) {
@@ -278,6 +279,7 @@ class LocalCoreEngineService : Service() {
                             nCtx = settings.contextLength,
                             nThreads = settings.threads,
                             quantizedKv = settings.quantizedKvCache,
+                            pinBigCores = settings.pinBigCores,
                         ),
                     )
                     if (!loadRes.optBoolean("ok", false)) {
